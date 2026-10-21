@@ -82,6 +82,10 @@
 #include "homa_rpc.h"
 #include "timetrace.h"
 
+#ifdef CONFIG_SMT
+#include "smt_plumbing.h"
+#endif
+
 #include <linux/ethtool.h>
 
 /* Used to enable sysctl access to configuration parameters related to
@@ -759,6 +763,11 @@ void homa_qdisc_defer_homa(struct homa_qdisc_dev *qdev, struct sk_buff *skb)
 
 		h = (struct homa_data_hdr *)skb_transport_header(skb);
 		bytes_left = rpc->msgout.length - ntohl(h->seg.offset);
+#ifdef CONFIG_SMT
+		if (is_smt_rpc(rpc))
+			bytes_left = rpc->msgout.length -
+				     smt_tx_skb_offset(skb);
+#endif
 		if (bytes_left < rpc->qrpc.tx_left)
 			WRITE_ONCE(rpc->qrpc.tx_left, bytes_left);
 		rpc->qrpc.qdev = qdev;
@@ -954,6 +963,10 @@ struct sk_buff *homa_qdisc_get_deferred_homa(struct homa_qdisc_dev *qdev)
 	h = (struct homa_data_hdr *)skb_transport_header(skb);
 	bytes_left = rpc->msgout.length - (ntohl(h->seg.offset) +
 					   homa_msg_bytes(skb));
+#ifdef CONFIG_SMT
+	if (is_smt_rpc(rpc))
+		bytes_left = rpc->msgout.length - smt_tx_skb_end(rpc, skb);
+#endif
 	if (bytes_left < qrpc->tx_left)
 		WRITE_ONCE(qrpc->tx_left, bytes_left);
 	if (fifo) {
