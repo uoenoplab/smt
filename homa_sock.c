@@ -12,6 +12,10 @@
 #include "homa_hijack.h"
 #endif /* See strip.py */
 
+#ifdef CONFIG_SMT
+#include "smt_plumbing.h"
+#endif
+
 /**
  * homa_socktab_init() - Constructor for homa_socktabs.
  * @socktab:  The object to initialize; previous contents are discarded.
@@ -491,6 +495,9 @@ void homa_sock_destruct(struct sock *sk)
 		     !list_empty(&hsk->dead_rpcs));
 	homa_pool_free(hsk->buffer_pool);
 	hsk->buffer_pool = NULL;
+#ifdef CONFIG_SMT
+	smt_sock_destroy(hsk);
+#endif
 	hsk->saved_destruct(sk);
 }
 

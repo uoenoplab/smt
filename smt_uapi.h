@@ -30,6 +30,10 @@ struct smt_info {
 	uint32_t local_addr;
 } __attribute__((packed));
 
+/* The argument of setsockopt(SOL_TLS, TLS_TX or TLS_RX). rec_seq must be 0,
+ * and for TLS_1_2_VERSION iv must be 0 too: SMT makes both from the RPC id.
+ * Other values fail with EINVAL.
+ */
 struct smt_aes_gcm_128_info {
 	struct smt_info smt;
 	struct tls12_crypto_info_aes_gcm_128 aes_gcm_128;
