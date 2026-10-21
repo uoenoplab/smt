@@ -36,6 +36,16 @@
 #define SMT_WHOLE_MSG(data_len, msg_len) ((data_len) == (msg_len))
 #endif
 
+/* Whether to transmit each record of a message once it is sealed, scheduled
+ * data too. Homa itself leaves scheduled data to the SoftIRQ threads that
+ * receive the grants, which doesn't overlap encryption with transmission.
+ */
+#if defined(CONFIG_SMT) && defined(CONFIG_SMT_TX_PIPELINE)
+#define SMT_TX_PIPELINE(rpc) is_smt_rpc(rpc)
+#else
+#define SMT_TX_PIPELINE(rpc) false
+#endif
+
 /* Where an incoming DATA packet's data goes in the message: @start to @end,
  * in the record that ends at @record_end. A record's data starts at a
  * multiple of smt_rpc's rec_data.

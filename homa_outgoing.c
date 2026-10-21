@@ -201,8 +201,8 @@ int homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 		 * to send all the unscheduled data here in order to keep the
 		 * network busy until the first grant arrives.
 		 */
-		if (xmit && rpc->msgout.next_xmit_offset <
-			    rpc->msgout.unscheduled) {
+		if (xmit && (rpc->msgout.next_xmit_offset <
+			     rpc->msgout.unscheduled || SMT_TX_PIPELINE(rpc))) {
 			homa_rpc_lock(rpc);
 			homa_xmit_data(rpc);
 			homa_rpc_unlock(rpc);
