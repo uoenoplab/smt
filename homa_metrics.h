@@ -814,6 +814,14 @@ struct homa_metrics {
 	 */
 	u64 gro_data_bypasses;
 
+#ifdef CONFIG_SMT
+	/**
+	 * @smt_decrypt_errors: SMT records that failed to decrypt or
+	 * authenticate.
+	 */
+	u64 smt_decrypt_errors;
+#endif /* CONFIG_SMT */
+
 	/** @temp: For temporary use during testing. */
 #define NUM_TEMP_METRICS 10
 	u64 temp[NUM_TEMP_METRICS];

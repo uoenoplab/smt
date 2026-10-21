@@ -18,6 +18,10 @@
 #include "homa_offload.h"
 #endif /* See strip.py */
 
+#ifdef CONFIG_SMT
+#include "smt_plumbing.h"
+#endif
+
 #ifndef __STRIP__ /* See strip.py */
 /**
  * homa_message_in_init() - Constructor for homa_message_in.
@@ -199,6 +203,24 @@ enum skb_drop_reason homa_add_packet(struct homa_rpc *rpc, struct sk_buff *skb)
 	enum skb_drop_reason reason = 0;
 	u32 end = start + length;
 
+#ifdef CONFIG_SMT
+#ifndef __STRIP__ /* See strip.py */
+	if (is_smt_rpc(rpc)) {
+		struct smt_rx_logical_info *info;
+
+		*SMT_RX_INFO(skb) = smt_calc_rx_logical_info(rpc, skb);
+		info = SMT_RX_INFO(skb);
+
+		start = info->start;
+		length = info->length;
+		end = info->end;
+		smt_pr_devel("%s (smt): id %lld, start %d, length %d, end %d\n",
+		       __func__, rpc->id, start, length, end);
+		tt_record4("smt_rx id %d start %d len %d end %d", rpc->id, start, length, end);
+	}
+#endif /* See strip.py */
+#endif
+
 	if (start >= rpc->msgin.length ||
 	    length > (rpc->msgin.length - start)) {
 		tt_record3("Packet extended past message end; id %d, offset %d, length %d",
@@ -306,6 +328,27 @@ ignore:
 	return reason;
 
 keep:
+#ifdef CONFIG_SMT
+	if (is_smt_rpc(rpc)) {
+		/* SMT needs packets sorted by offset (see smt_next_record).
+		 * Walk backwards since packets usually arrive roughly in
+		 * order.
+		 */
+		struct sk_buff *pos;
+		bool inserted = false;
+
+		skb_queue_reverse_walk(&rpc->msgin.packets, pos) {
+			int pos_start = SMT_RX_INFO(pos)->start;
+			if (pos_start <= start) {
+				__skb_queue_after(&rpc->msgin.packets, pos, skb);
+				inserted = true;
+				break;
+			}
+		}
+		if (!inserted)
+			__skb_queue_head(&rpc->msgin.packets, skb);
+	} else
+#endif
 	__skb_queue_tail(&rpc->msgin.packets, skb);
 	skb_get(skb);
 	rpc->msgin.bytes_remaining -= length;
@@ -357,6 +400,10 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 	u64 start;
 #endif /* See strip.py */
 
+#ifdef CONFIG_SMT
+	BUILD_BUG_ON(SMT_MAX_RECORD_SEGS > MAX_SKBS);
+#endif
+
 	/* Tricky note: we can't hold the RPC lock while we're actually
 	 * copying to user space, because (a) it's illegal to hold a spinlock
 	 * while copying to user space and (b) we'd like for homa_softirq
@@ -367,21 +414,52 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 	while (true) {
 		struct sk_buff *skb;
 
+#ifdef CONFIG_SMT
+		int rec_len = 0;
+		int rec_offset = 0;
+		int rec_copied = 0;
+#endif
+
 		if (rpc->state == RPC_DEAD) {
 			error = -EINVAL;
 			break;
 		}
 
-		skb = __skb_dequeue(&rpc->msgin.packets);
-		if (skb) {
-			skbs[n] = skb;
-			n++;
-			if (n < MAX_SKBS)
-				continue;
-		}
-		if (n == 0) {
-			clear_bit(RPC_PKTS_READY, &rpc->flags);
-			break;
+#ifdef CONFIG_SMT
+		/* SMT decrypts whole records: take the packets of the next one.
+		 * An invalid record with more than MAX_SKBS packets fails in
+		 * smt_sw_decrypt, which checks the length.
+		 */
+		if (is_smt_rpc(rpc)) {
+			struct smt_rx_logical_info *info = smt_next_record(rpc);
+
+			if (!info) {
+				clear_bit(RPC_PKTS_READY, &rpc->flags);
+				break;
+			}
+			rec_offset = info->record_data_offset;
+			rec_len = info->record_data_len;
+			do {
+				skb = __skb_dequeue(&rpc->msgin.packets);
+				skbs[n++] = skb;
+			} while (SMT_RX_INFO(skb)->end < rec_offset + rec_len &&
+				 n < MAX_SKBS);
+			SMT_RPC(rpc)->decrypt_offset = rec_offset + rec_len;
+		} else
+#endif
+		{
+			/* Standard Homa: batch packets regardless of record */
+			skb = __skb_dequeue(&rpc->msgin.packets);
+			if (skb) {
+				skbs[n] = skb;
+				n++;
+				if (n < MAX_SKBS)
+					continue;
+			}
+			if (n == 0) {
+				clear_bit(RPC_PKTS_READY, &rpc->flags);
+				break;
+			}
 		}
 
 		/* At this point we've collected a batch of packets (or
@@ -390,9 +468,24 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 		 */
 		homa_rpc_unlock(rpc);
 
+#ifdef CONFIG_SMT
+#ifndef CONFIG_SMT_NOCRYPTO
+		if (is_smt_rpc(rpc)) {
+			int smt_err = smt_sw_decrypt(rpc, skbs, n, rec_len);
+
+			if (smt_err) {
+				pr_warn_ratelimited("smt: decrypt failed %d id %lld record_len %d record_offset %d\n",
+						    smt_err, rpc->id, rec_len,
+						    rec_offset);
+				error = -EBADMSG;
+				goto free_skbs;
+			}
+		}
+#endif
+#endif
+
 		tt_record1("starting copy to user space for id %d",
 			   rpc->id);
-
 		/* Each iteration of this loop copies out one skb. */
 		for (i = 0; i < n; i++) {
 			struct homa_data_hdr *h = (struct homa_data_hdr *)
@@ -407,6 +500,16 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 			int copied = 0;
 			char __user *dst;
 
+#ifdef CONFIG_SMT
+			if (is_smt_rpc(rpc)) {
+				data_offset = smt_data_offset(rpc, skbs[i]);
+				pkt_length = min_t(int, rec_len - rec_copied,
+						   skbs[i]->len - data_offset);
+				offset = rec_offset + rec_copied;
+				if (pkt_length <= 0)
+					continue;
+			} else
+#endif
 			if (unlikely(homa_gso_interleaved(skbs[i]))) {
 				/* An unsegmented GSO packet: a homa_seg_hdr
 				 * follows the data of each segment but the
@@ -449,8 +552,8 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 				if (error)
 					goto free_skbs;
 				error = skb_copy_datagram_iter(skbs[i],
-							       data_offset + copied,
-							       &iter,
+							       data_offset +
+							       copied,  &iter,
 							       chunk_size);
 				if (error)
 					goto free_skbs;
@@ -461,11 +564,14 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 					seg_end += seg_data;
 				}
 			}
+#ifdef CONFIG_SMT
+			if (is_smt_rpc(rpc))
+				rec_copied += copied;
+#endif
 #ifndef __UPSTREAM__ /* See strip.py */
 			end_offset = offset + pkt_length;
 #endif /* See strip.py */
 		}
-
 free_skbs:
 #ifndef __UPSTREAM__ /* See strip.py */
 		if (end_offset != 0) {
@@ -668,10 +774,14 @@ discard:
 	if (rpc) {
 		/* Hand off packets for copying to user space: do it only at
 		 * the end of a batch to avoid contending for the RPC lock with
-		 * the copying thread.
+		 * the copying thread. SMT copies only whole records.
 		 */
 		if (skb_queue_len(&rpc->msgin.packets) != 0 &&
-		    !test_bit(RPC_PKTS_READY, &rpc->flags)) {
+		    !test_bit(RPC_PKTS_READY, &rpc->flags)
+#ifdef CONFIG_SMT
+		    && (!is_smt_rpc(rpc) || smt_next_record(rpc))
+#endif
+		    ) {
 			set_bit(RPC_PKTS_READY, &rpc->flags);
 			homa_rpc_handoff(rpc);
 		}
