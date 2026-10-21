@@ -112,6 +112,31 @@ static inline int smt_seg_start(const struct smt_rpc *s, int length, int index)
 	return pos ? min(rec + pos - s->rec_pre, length - 1) : rec;
 }
 
+/* Message numbers (RPC id >> 1) a server remembers per peer. A peer's ids
+ * come from a per-host counter, so the window spans that host's RPCs across
+ * all its sockets: a request whose first packet arrives after more than
+ * SMT_REPLAY_WINDOW newer RPCs of that host were authenticated is dropped as
+ * too old. A lost request is first resent after about resend_ticks +
+ * resend_interval ms, which this covers up to ~6 M RPCs/s per client host.
+ * A client host whose counter restarts (reboot, module reload, next_id) is
+ * dropped as too old until it catches up; it needs a new RX key or a new
+ * server socket.
+ */
+#define SMT_REPLAY_WINDOW (1 << 16)
+
+/* Anti-replay state for the requests a server receives from one peer: the
+ * highest message number authenticated so far, and which of the
+ * SMT_REPLAY_WINDOW numbers up to it have been authenticated (bit
+ * m % SMT_REPLAY_WINDOW). It belongs to an RX key: a ctx that replaces
+ * another but keeps its RX key shares its window.
+ */
+struct smt_replay_window {
+	spinlock_t lock;
+	refcount_t refs;
+	u64 top;
+	DECLARE_BITMAP(seen, SMT_REPLAY_WINDOW);
+};
+
 /* A socket's keys for one peer. The socket's table holds a reference, and
  * so does each RPC that uses them: a replacing key takes the ctx out of
  * the table, and the RPCs already using it finish with its keys.
@@ -128,6 +153,8 @@ struct smt_context {
 
 	void *offload_tx;
 	void *offload_rx;
+
+	struct smt_replay_window *replay;
 
 	refcount_t refs;
 	struct work_struct free_work;
@@ -301,5 +328,9 @@ static inline const u8 *smt_rpc_tx_rec_seq(struct homa_rpc *rpc)
 {
 	return smt_rpc_sw_tx(rpc)->rec_seq;
 }
+
+/* smt_incoming.c */
+
+void smt_replay_accept(struct homa_rpc *rpc);
 
 #endif /* _SMT_IMPL_H */

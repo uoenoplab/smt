@@ -416,6 +416,8 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 	}
 
 	smt_bigint_increment(r->rec_seq, sizeof(r->rec_seq));
+	if (!homa_is_client(rpc->id) && rec_offset == 0)
+		smt_replay_accept(rpc);
 	ret = 0;
 out:
 	if (ret == -EBADMSG)

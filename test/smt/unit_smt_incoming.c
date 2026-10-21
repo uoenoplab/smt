@@ -51,8 +51,12 @@ FIXTURE_TEARDOWN(smt_incoming)
 	unit_teardown();
 }
 
-/* A server RPC for message number @m (RPC id >> 1) of the client. */
-static struct homa_rpc *request(FIXTURE_DATA(smt_incoming) *self, u64 m)
+/* A server RPC for message number @m (RPC id >> 1) of the client, or NULL
+ * if SMT refuses it. With @accept, the RPC authenticates its request and
+ * ends.
+ */
+static struct homa_rpc *request(FIXTURE_DATA(smt_incoming) *self, u64 m,
+				bool accept)
 {
 	struct homa_data_hdr h = {};
 	struct homa_rpc *srpc;
@@ -65,8 +69,36 @@ static struct homa_rpc *request(FIXTURE_DATA(smt_incoming) *self, u64 m)
 	srpc = homa_rpc_alloc_server(&self->hsk, self->client_ip, &h);
 	if (IS_ERR(srpc))
 		return NULL;
+	if (accept) {
+		smt_replay_accept(srpc);
+		homa_rpc_end(srpc);
+	}
 	homa_rpc_unlock(srpc);
 	return srpc;
+}
+
+TEST_F(smt_incoming, smt_replay__drops_authenticated_request)
+{
+	ASSERT_NE(NULL, request(self, 10, true));
+	EXPECT_EQ(NULL, request(self, 10, false));
+	EXPECT_EQ(1, homa_metrics_per_cpu()->smt_replay_drops);
+	EXPECT_NE(NULL, request(self, 9, false));
+}
+TEST_F(smt_incoming, smt_replay__drops_request_older_than_window)
+{
+	ASSERT_NE(NULL, request(self, SMT_REPLAY_WINDOW + 5, true));
+	EXPECT_EQ(NULL, request(self, 5, false));
+	EXPECT_EQ(1, homa_metrics_per_cpu()->smt_replay_too_old);
+	EXPECT_NE(NULL, request(self, 6, false));
+}
+TEST_F(smt_incoming, smt_replay_accept__clears_slots_it_skips)
+{
+	ASSERT_NE(NULL, request(self, 5, true));
+	ASSERT_NE(NULL, request(self, SMT_REPLAY_WINDOW + 10, true));
+
+	/* Slot 5 is that of message 5, which the window no longer covers. */
+	EXPECT_NE(NULL, request(self, SMT_REPLAY_WINDOW + 5, false));
+	EXPECT_EQ(0, homa_metrics_per_cpu()->smt_replay_drops);
 }
 
 /* Where smt_calc_rx_logical_info places a DATA packet of @srpc with @bytes
@@ -92,7 +124,7 @@ static struct smt_rx_logical_info packet(FIXTURE_DATA(smt_incoming) *self,
 
 TEST_F(smt_incoming, smt_calc_rx_logical_info__every_segment)
 {
-	struct homa_rpc *srpc = request(self, 10);
+	struct homa_rpc *srpc = request(self, 10, false);
 	struct smt_rx_logical_info info;
 	struct smt_rpc *s;
 	int length;
@@ -134,7 +166,7 @@ TEST_F(smt_incoming, smt_calc_rx_logical_info__every_segment)
 }
 TEST_F(smt_incoming, smt_calc_rx_logical_info__not_a_segment)
 {
-	struct homa_rpc *srpc = request(self, 10);
+	struct homa_rpc *srpc = request(self, 10, false);
 	struct smt_rpc *s;
 	int first;
 
@@ -155,7 +187,7 @@ TEST_F(smt_incoming, smt_calc_rx_logical_info__not_a_segment)
 }
 TEST_F(smt_incoming, homa_add_packet__smt_sorts_and_drops)
 {
-	struct homa_rpc *srpc = request(self, 10);
+	struct homa_rpc *srpc = request(self, 10, false);
 	struct homa_data_hdr h = {};
 	int order[] = {2, 0, 2, 1}, i;
 	struct sk_buff *skb;
