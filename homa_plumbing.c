@@ -1136,6 +1136,11 @@ int homa_setsockopt(struct sock *sk, int level, int optname,
 	struct homa_sock *hsk = homa_sk(sk);
 	int ret;
 
+#ifdef CONFIG_SMT
+	if (level == SOL_TLS)
+		return smt_setsockopt(sk, level, optname, optval, optlen);
+#endif
+
 	if (level != IPPROTO_HOMA) {
 		homa_sock_set_msg(hsk, "homa_setsockopt invoked with level not IPPROTO_HOMA");
 		return -ENOPROTOOPT;
