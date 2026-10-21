@@ -399,6 +399,7 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 		struct sk_buff *skb;
 #ifdef CONFIG_SMT
 		int rec_offset = 0, rec_end = 0;
+		bool delivered = false;
 #endif
 
 		if (rpc->state == RPC_DEAD) {
@@ -450,7 +451,8 @@ unlock:
 #if defined(CONFIG_SMT) && !defined(CONFIG_SMT_NOCRYPTO)
 		if (is_smt_rpc(rpc)) {
 			error = smt_sw_decrypt(rpc, skbs, n, rec_offset,
-					       rec_end - rec_offset);
+					       rec_end - rec_offset,
+					       &delivered);
 			if (error) {
 				pr_warn_ratelimited("smt: decrypt failed %d id %lld record_len %d record_offset %d\n",
 						    error, rpc->id,
@@ -481,7 +483,9 @@ unlock:
 				struct smt_rx_logical_info *info =
 						SMT_RX_INFO(skbs[i]);
 
-				pkt_length = info->end - info->start;
+				/* Nothing to copy if smt_sw_decrypt did. */
+				pkt_length = delivered ? 0 :
+					     info->end - info->start;
 				if (info->start == rec_offset)
 					data += SMT_RPC(rpc)->rec_pre;
 			}

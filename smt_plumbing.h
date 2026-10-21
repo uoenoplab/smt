@@ -69,7 +69,7 @@ u32 smt_tx_skb_end(struct homa_rpc *rpc, u32 offset, int segs);
 /* smt_sw.c */
 
 extern int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs,
-			  int n, int rec_offset, int rec_len);
+			  int n, int rec_offset, int rec_len, bool *delivered);
 
 /* smt_incoming.c */
 
