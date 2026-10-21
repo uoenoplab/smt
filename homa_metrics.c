@@ -433,6 +433,10 @@ char *homa_metrics_print(void)
 		  "Grant packets passed directly to homa_softirq during GRO\n");
 		M("gro_data_bypasses", m->gro_data_bypasses,
 		  "Data packets passed directly to homa_softirq during GRO\n");
+#ifdef CONFIG_SMT
+		M("smt_decrypt_errors", m->smt_decrypt_errors,
+		  "SMT records that failed to decrypt or authenticate\n");
+#endif /* CONFIG_SMT */
 		for (i = 0; i < NUM_TEMP_METRICS;  i++) {
 			snprintf(name, sizeof(name), "temp%d", i);
 			M(name, m->temp[i], "Temporary use in testing\n");

@@ -64,6 +64,11 @@ bool __wrap_queue_work_on(int cpu, struct workqueue_struct *wq,
 	return true;
 }
 
+int ___ratelimit(struct ratelimit_state *rs, const char *func)
+{
+	return 0;
+}
+
 /* A pool without AEAD requests, with the reference count of the real one. */
 struct smt_sw_context *smt_sw_ctx_alloc(const union tls_crypto_context *info,
 					int n)
@@ -89,6 +94,12 @@ int smt_sw_init_rpc(struct homa_rpc *rpc, int tx)
 
 int smt_sw_encrypt(struct homa_rpc *rpc, u32 rec,
 		   const struct homa_frag_filler *pos, int len)
+{
+	return 0;
+}
+
+int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
+		   int rec_offset, int rec_len)
 {
 	return 0;
 }

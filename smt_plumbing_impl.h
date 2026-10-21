@@ -26,4 +26,26 @@
  */
 #define SMT_RECORD_BYTES 8704
 
+/* Whether a DATA packet with @data_len bytes of data holds the whole
+ * message of @msg_len bytes: an SMT packet also carries its record's
+ * header and trailer.
+ */
+#ifdef CONFIG_SMT
+#define SMT_WHOLE_MSG(data_len, msg_len) ((data_len) >= (msg_len))
+#else
+#define SMT_WHOLE_MSG(data_len, msg_len) ((data_len) == (msg_len))
+#endif
+
+/* Where an incoming DATA packet's data goes in the message: @start to @end,
+ * in the record that ends at @record_end. A record's data starts at a
+ * multiple of smt_rpc's rec_data.
+ */
+struct smt_rx_logical_info {
+	int start;
+	int end;
+	int record_end;
+};
+
+#define SMT_RX_INFO(skb) ((struct smt_rx_logical_info *)(skb)->cb)
+
 #endif /* _SMT_PLUMBING_IMPL_H */

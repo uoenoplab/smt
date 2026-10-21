@@ -61,6 +61,17 @@ enum {
 
 #define SMT_MAX_CRYPT_SG 128
 
+/* homa_make_header_avl makes a record's header linear. */
+static_assert(sizeof(struct homa_data_hdr) + SMT_RECORD_PRE_MAX <=
+	      HOMA_MAX_HEADER);
+
+/* Offset from skb->data of the record bytes in a received packet. */
+static inline int smt_sw_offset(struct sk_buff *skb)
+{
+	return (u8 *)homa_header(skb) - skb->data +
+	       (int)sizeof(struct homa_data_hdr);
+}
+
 /* A message's segments are numbered from 0. Those of a record carry
  * smt_max_pkt_data bytes of it each, the last one what remains. The bytes in
  * front of a segment's first message byte are the record header, in the
