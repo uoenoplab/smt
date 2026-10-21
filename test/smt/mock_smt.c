@@ -85,3 +85,9 @@ void smt_sw_ctx_put(struct smt_sw_context *sw_ctx)
 void smt_sw_init_rpc(struct homa_rpc *rpc, int tx)
 {
 }
+
+int smt_sw_encrypt(struct homa_rpc *rpc, u32 rec,
+		   const struct homa_frag_filler *pos, int payload_len)
+{
+	return 0;
+}
