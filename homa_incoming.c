@@ -471,7 +471,9 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 #ifdef CONFIG_SMT
 #ifndef CONFIG_SMT_NOCRYPTO
 		if (is_smt_rpc(rpc)) {
-			int smt_err = smt_sw_decrypt(rpc, skbs, n, rec_len);
+			bool delivered;
+			int smt_err = smt_sw_decrypt(rpc, skbs, n, rec_offset,
+						     rec_len, &delivered);
 
 			if (smt_err) {
 				pr_warn_ratelimited("smt: decrypt failed %d id %lld record_len %d record_offset %d\n",
@@ -480,6 +482,9 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 				error = -EBADMSG;
 				goto free_skbs;
 			}
+			/* Nothing left for the copy below. */
+			if (delivered)
+				rec_copied = rec_len;
 		}
 #endif
 #endif

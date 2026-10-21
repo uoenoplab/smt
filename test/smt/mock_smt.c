@@ -104,7 +104,8 @@ int smt_sw_encrypt(struct homa_rpc *rpc, u32 rec,
 }
 
 int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
-		   int rec_len)
+		   int rec_offset, int rec_len, bool *delivered)
 {
+	*delivered = false;
 	return 0;
 }
