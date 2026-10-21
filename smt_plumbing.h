@@ -76,4 +76,20 @@ static inline u32 smt_tx_skb_offset(struct sk_buff *skb)
 	return ntohl(h->common.sequence);
 }
 
+/* smt_sw.c */
+
+extern int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs,
+			  int n);
+
+/* smt_incoming.c */
+
+struct smt_rx_logical_info smt_calc_rx_logical_info(struct homa_rpc *rpc,
+				      struct sk_buff *skb);
+
+bool smt_record_complete(struct homa_rpc *rpc);
+
+int smt_data_offset(struct homa_rpc *rpc, struct sk_buff *skb);
+
+int smt_rpc_alloc_server_sock_lock(struct homa_sock *hsk, struct homa_rpc *rpc);
+
 #endif /* _SMT_PLUMBING_H */
