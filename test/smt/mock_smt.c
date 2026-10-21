@@ -64,6 +64,12 @@ bool __wrap_queue_work_on(int cpu, struct workqueue_struct *wq,
 	return true;
 }
 
+void __bitmap_clear(unsigned long *map, unsigned int start, int len)
+{
+	for (; len > 0; len--, start++)
+		__clear_bit(start, map);
+}
+
 int ___ratelimit(struct ratelimit_state *rs, const char *func)
 {
 	return 0;

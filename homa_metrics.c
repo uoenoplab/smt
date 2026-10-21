@@ -434,6 +434,10 @@ char *homa_metrics_print(void)
 		M("gro_data_bypasses", m->gro_data_bypasses,
 		  "Data packets passed directly to homa_softirq by homa_gro_receive\n");
 #ifdef CONFIG_SMT
+		M("smt_replay_drops", m->smt_replay_drops,
+		  "Packets dropped as replays of SMT requests\n");
+		M("smt_replay_too_old", m->smt_replay_too_old,
+		  "Packets dropped as SMT requests older than the replay window\n");
 		M("smt_decrypt_errors", m->smt_decrypt_errors,
 		  "SMT records that failed to decrypt or authenticate\n");
 #endif /* CONFIG_SMT */
