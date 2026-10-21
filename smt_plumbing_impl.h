@@ -15,4 +15,15 @@
 #define SMT_RECORD_PRE_MAX 13
 #define SMT_RECORD_POST_MAX 17
 
+/* Most packets in one record (homa_copy_to_user decrypts a record from at
+ * most MAX_SKBS packets).
+ */
+#define SMT_MAX_RECORD_SEGS 20
+
+/* Most bytes in a record of several segments: the data of a GSO packet with
+ * the max_gso_size of smt-apps/util (10000). A longer record leaves later,
+ * because all of it is sealed first. Both ends must use the same value.
+ */
+#define SMT_RECORD_BYTES 8704
+
 #endif /* _SMT_PLUMBING_IMPL_H */

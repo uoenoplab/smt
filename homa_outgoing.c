@@ -15,6 +15,9 @@
 #include "homa_qdisc.h"
 #endif /* See strip.py */
 
+#ifdef CONFIG_SMT
+#include "smt_plumbing.h"
+#endif
 
 /**
  * homa_message_out_init() - Initialize rpc->msgout. This function doesn't
@@ -59,6 +62,11 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 	mtu = dst_mtu(dst);
 	rpc->msgout.max_seg_data = mtu - homa_ip_udp_hdr_len(dst) -
 				   sizeof(struct homa_data_hdr);
+#ifdef CONFIG_SMT
+	if (is_smt_rpc(rpc))
+		rpc->msgout.max_seg_data =
+				smt_tx_seg_data(rpc, rpc->msgout.max_seg_data);
+#endif
 	if (rpc->msgout.max_seg_data < HOMA_MIN_SEG_DATA) {
 		err = -EHOSTUNREACH;
 		homa_sock_set_msg(rpc->hsk, "route has MTU too small for Homa");
@@ -77,6 +85,13 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 		max_segs = 1;
 	rpc->msgout.max_gso_segs = max_segs;
 	rpc->msgout.max_gso_data = max_segs * rpc->msgout.max_seg_data;
+#ifdef CONFIG_SMT
+	/* homa_xmit_data waits for this much data before it sends during the
+	 * copy: one record, so that each leaves as soon as it is sealed.
+	 */
+	if (is_smt_rpc(rpc))
+		rpc->msgout.max_gso_data = SMT_RPC(rpc)->rec_data;
+#endif
 
 done:
 	rcu_read_unlock();
@@ -112,6 +127,10 @@ int homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 	do_div(num_segs, rpc->msgout.max_seg_data);
 	frag_bytes = rpc->msgout.length +
 		     num_segs * sizeof(struct homa_data_hdr);
+#ifdef CONFIG_SMT
+	if (is_smt_rpc(rpc))
+		frag_bytes = smt_tx_frag_bytes(rpc);
+#endif
 	rpc->msgout.frags = &rpc->msgout.frag;
 	rpc->msgout.num_frags = 1;
 	nid = homa_tx_pool_alloc(rpc->hsk->homa, frag_bytes,
@@ -152,6 +171,14 @@ int homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 		err = homa_copy_to_frags(&filler, &h, sizeof(h));
 		if (unlikely(err != 0))
 			goto done;
+#ifdef CONFIG_SMT
+		/* One record: its segments, each with an homa_data_hdr. */
+		if (is_smt_rpc(rpc)) {
+			seg_size = min(rpc->msgout.length - offset,
+				       SMT_RPC(rpc)->rec_data);
+			err = smt_tx_fill(rpc, &filler, iter, seg_size, &h);
+		} else
+#endif
 		err = homa_copy_iter_to_frags(&filler, iter, seg_size);
 		if (unlikely(err != 0))
 			goto done;
@@ -265,6 +292,13 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	if (offset >= rpc->msgout.length)
 		return ERR_PTR(-EINVAL);
 
+#ifdef CONFIG_SMT
+	if (is_smt_rpc(rpc)) {
+		bytes_to_skip = smt_tx_skb_range(rpc, &offset, end,
+						 &bytes_left, &num_segs);
+		goto find_frag;
+	}
+#endif
 
 	/* Find the location within rpc->msgin.frags of the data for the
 	 * first segment to output (skipping its homa_data_hdr, since a new
@@ -300,6 +334,9 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	*end = min_t(u32, offset + num_segs * rpc->msgout.max_seg_data,
 		     rpc->msgout.length);
 
+#ifdef CONFIG_SMT
+find_frag:
+#endif
 	/* Try to continue scanning where we left off the last time (saves
 	 * repeatedly rescanning fragments from the beginning)
 	 */
@@ -392,6 +429,10 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 		*end = min_t(u32,
 			     offset + num_segs * rpc->msgout.max_seg_data,
 			     rpc->msgout.length);
+#ifdef CONFIG_SMT
+		if (is_smt_rpc(rpc))
+			*end = smt_tx_skb_end(rpc, offset, num_segs);
+#endif
 		while (bytes_left < 0) {
 			skb_frag = &shinfo->frags[shinfo->nr_frags - 1];
 			if (-bytes_left < skb_frag_size(skb_frag)) {
@@ -896,6 +937,11 @@ void homa_resend_data(struct homa_rpc *rpc, int start, int end)
 		 * of a GSO packet).
 		 */
 		pkt_end = min_t(u32, end, offset + rpc->msgout.max_seg_data);
+#ifdef CONFIG_SMT
+		/* A record's first segment holds less than max_seg_data. */
+		if (is_smt_rpc(rpc))
+			pkt_end = offset + 1;
+#endif
 		homa_tx_skb_send(rpc, offset, &pkt_end);
 		INC_METRIC(resent_packets, 1);
 		if (rpc->state == RPC_DEAD)

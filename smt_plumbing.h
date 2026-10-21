@@ -52,4 +52,16 @@ extern int smt_rpc_alloc_client_sock_lock(struct homa_sock *hsk,
 
 extern void smt_rpc_release(struct homa_rpc *rpc);
 
+/* smt_outgoing.c */
+
+struct homa_frag_filler;
+
+int smt_tx_seg_data(struct homa_rpc *rpc, int max_seg_data);
+int smt_tx_frag_bytes(struct homa_rpc *rpc);
+int smt_tx_fill(struct homa_rpc *rpc, struct homa_frag_filler *filler,
+		struct iov_iter *iter, int len, struct homa_data_hdr *h);
+int smt_tx_skb_range(struct homa_rpc *rpc, u32 *offset, u32 *end,
+		     int *bytes, u64 *segs);
+u32 smt_tx_skb_end(struct homa_rpc *rpc, u32 offset, int segs);
+
 #endif /* _SMT_PLUMBING_H */

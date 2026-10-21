@@ -61,6 +61,46 @@ enum {
 
 #define SMT_MAX_CRYPT_SG 128
 
+/* A message's segments are numbered from 0. Those of a record carry
+ * smt_max_pkt_data bytes of it each, the last one what remains. The bytes in
+ * front of a segment's first message byte are the record header, in the
+ * record's first segment only. If the trailer would cross into a segment of
+ * its own, the message's last byte moves there with the whole trailer, so
+ * that every segment has data and hence an offset of its own.
+ */
+
+/**
+ * smt_seg_index() - Return the segment that holds a message byte.
+ * @s:       The RPC's record geometry.
+ * @length:  Bytes in the message.
+ * @offset:  Offset of the byte within the message.
+ */
+static inline int smt_seg_index(const struct smt_rpc *s, int length, int offset)
+{
+	int pos = offset % s->rec_data + s->rec_pre;
+
+	if (offset == length - 1)
+		pos += s->rec_post;
+	return offset / s->rec_data * s->rec_segs + pos / s->smt_max_pkt_data;
+}
+
+/**
+ * smt_seg_start() - Return the offset within the message of a segment's
+ * first message byte, or @length if the message has no such segment.
+ * @s:       The RPC's record geometry.
+ * @length:  Bytes in the message.
+ * @index:   The segment.
+ */
+static inline int smt_seg_start(const struct smt_rpc *s, int length, int index)
+{
+	int rec = index / s->rec_segs * s->rec_data;
+	int pos = index % s->rec_segs * s->smt_max_pkt_data;
+
+	if (rec >= length || rec + pos >= length + s->rec_pre + s->rec_post)
+		return length;
+	return pos ? min(rec + pos - s->rec_pre, length - 1) : rec;
+}
+
 /* A socket's keys for one peer. The socket's table holds a reference, and
  * so does each RPC that uses them: a replacing key takes the ctx out of
  * the table, and the RPCs already using it finish with its keys.
@@ -147,6 +187,12 @@ static inline const u8 *smt_crypto_rec_seq(const union tls_crypto_context *c)
 				   c->aes_gcm_128.rec_seq;
 }
 
+/* Whether @rpc's records are TLS 1.3 (no explicit nonce) rather than 1.2. */
+static inline bool smt_rpc_tls13(struct homa_rpc *rpc)
+{
+	return SMT_RPC(rpc)->rec_pre == TLS_HEADER_SIZE;
+}
+
 /* Write the AEAD nonce of the record numbered @seq. TLS 1.2 uses
  * salt ‖ seq (the explicit nonce is the sequence number), TLS 1.3
  * (salt ‖ iv) XOR (0 ‖ seq): with @base = salt ‖ 0 for TLS 1.2 and
@@ -210,6 +256,19 @@ static inline void smt_rpc_init_rec_seq(struct homa_rpc *rpc, bool tx,
 	put_unaligned_be64(seq, rec_seq);
 }
 
+/* Copied from tls.h tls_bigint_increment */
+static inline bool smt_bigint_increment(u8 *seq, int len)
+{
+	int i;
+
+	for (i = len - 1; i >= 0; i--) {
+		++seq[i];
+		if (seq[i] != 0)
+			break;
+	}
+	return (i == -1);
+}
+
 struct smt_sw_context *
 smt_sw_ctx_alloc(const union tls_crypto_context *info, int n);
 void smt_sw_ctx_put(struct smt_sw_context *sw_ctx);
@@ -221,5 +280,15 @@ smt_sw_ctx_get(struct smt_sw_context *sw_ctx)
 	return sw_ctx;
 }
 int smt_sw_init_rpc(struct homa_rpc *rpc, int tx);
+
+struct homa_frag_filler;
+int smt_sw_encrypt(struct homa_rpc *rpc, u32 rec,
+		   const struct homa_frag_filler *pos, int len);
+
+/* TLS sequence number of the message's first TX record. */
+static inline const u8 *smt_rpc_tx_rec_seq(struct homa_rpc *rpc)
+{
+	return smt_rpc_sw_tx(rpc)->rec_seq;
+}
 
 #endif /* _SMT_IMPL_H */

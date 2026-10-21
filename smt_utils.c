@@ -352,12 +352,32 @@ out:
 	return rc;
 }
 
+/* Set the layout of @rpc's records, @seg_data being the most data that Homa
+ * can put in a packet. A record holds at most TLS_MAX_PAYLOAD_SIZE bytes of
+ * the message. It fills one segment, or as many as SMT_RECORD_BYTES and
+ * SMT_MAX_RECORD_SEGS allow.
+ */
+static void smt_rpc_geometry_init(struct homa_rpc *rpc, int seg_data)
+{
+	struct smt_rpc *s = SMT_RPC(rpc);
+	int extra = s->rec_pre + s->rec_post;
+	int limit = TLS_MAX_PAYLOAD_SIZE + extra;
+
+	/* homa_message_out_init refuses less than HOMA_MIN_SEG_DATA. */
+	s->smt_max_pkt_data = clamp(seg_data, HOMA_MIN_SEG_DATA, limit);
+	s->rec_segs = clamp(SMT_RECORD_BYTES / s->smt_max_pkt_data, 1,
+			    SMT_MAX_RECORD_SEGS);
+	s->rec_data = s->rec_segs * s->smt_max_pkt_data - extra;
+}
+
 int smt_rpc_ctx_init(struct homa_sock *hsk, struct homa_rpc *rpc)
 {
 	uint32_t addr;
 	uint16_t port;
 	struct hlist_head* bucket;
 	struct smt_context *ctx;
+	struct dst_entry *dst;
+	int seg_data;
 	bool tls13;
 	int rc = 0;
 
@@ -396,6 +416,13 @@ int smt_rpc_ctx_init(struct homa_sock *hsk, struct homa_rpc *rpc)
 	refcount_inc(&ctx->refs);
 	SMT_RPC(rpc)->ctx = ctx;
 	SMT_RPC(rpc)->decrypt_offset = 0;
+
+	rcu_read_lock();
+	dst = rcu_dereference(rpc->route->dst);
+	seg_data = (int)dst_mtu(dst) - homa_ip_udp_hdr_len(dst) -
+		   (int)sizeof(struct homa_data_hdr);
+	rcu_read_unlock();
+	smt_rpc_geometry_init(rpc, seg_data);
 
 	if (ctx->tx_conf == SMT_SW)
 		smt_sw_init_rpc(rpc, 1);

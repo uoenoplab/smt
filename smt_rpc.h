@@ -10,6 +10,13 @@ struct smt_context;
 struct smt_rpc {
 	struct smt_context *ctx;
 	/**
+	 * @smt_max_pkt_data: Bytes of a record (header and trailer included)
+	 * in each full segment, for both messages of the RPC. Both ends
+	 * compute it from their route's MTU, which must be the same.
+	 */
+	int smt_max_pkt_data;
+
+	/**
 	 * @decrypt_offset: Data offset of the next SMT record to decrypt.
 	 * Records must be decrypted strictly in order. Updated by
 	 * smt_record_complete (softirq) and copy_to_user (greedy).
@@ -26,6 +33,13 @@ struct smt_rpc {
 	 * TLS 1.3, the content type.
 	 */
 	u8 rec_post;
+	/** @rec_segs: Segments in each full record. */
+	u8 rec_segs;
+	/**
+	 * @rec_data: Message bytes in each full record, which fills its
+	 * segments. Only a message's last record can be shorter.
+	 */
+	int rec_data;
 
 	char smt_rpc_crypto_tx[40];
 	char smt_rpc_crypto_rx[40];
