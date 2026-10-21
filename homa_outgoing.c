@@ -15,6 +15,7 @@
 #include "homa_qdisc.h"
 #endif /* See strip.py */
 
+
 /**
  * homa_message_out_init() - Initialize rpc->msgout. This function doesn't
  * read data from user space or create sk_buffs, but it sets up information
@@ -99,7 +100,7 @@ int homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 {
 	struct homa_frag_filler filler;
 	struct homa_data_hdr h;
-	int err, hdr_space;
+	int err, frag_bytes;
 	u64 num_segs;
 	int offset;
 	int nid;
@@ -109,14 +110,15 @@ int homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 	 */
 	num_segs = rpc->msgout.length + rpc->msgout.max_seg_data - 1;
 	do_div(num_segs, rpc->msgout.max_seg_data);
-	hdr_space = num_segs * sizeof(struct homa_data_hdr);
+	frag_bytes = rpc->msgout.length +
+		     num_segs * sizeof(struct homa_data_hdr);
 	rpc->msgout.frags = &rpc->msgout.frag;
 	rpc->msgout.num_frags = 1;
-	nid = homa_tx_pool_alloc(rpc->hsk->homa, rpc->msgout.length + hdr_space,
+	nid = homa_tx_pool_alloc(rpc->hsk->homa, frag_bytes,
 				 &rpc->msgout.num_frags, &rpc->msgout.frags);
 	if (nid < 0)
 		return nid;
-	rpc->msgout.frag_bytes = rpc->msgout.length + hdr_space;
+	rpc->msgout.frag_bytes = frag_bytes;
 	rpc->msgout.frag_nid = nid;
 	refcount_add(rpc->msgout.frag_bytes, &rpc->hsk->sock.sk_wmem_alloc);
 
@@ -263,6 +265,7 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	if (offset >= rpc->msgout.length)
 		return ERR_PTR(-EINVAL);
 
+
 	/* Find the location within rpc->msgin.frags of the data for the
 	 * first segment to output (skipping its homa_data_hdr, since a new
 	 * one will be created in the linear part of the skb). Also, round
@@ -274,25 +277,6 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	bytes_to_skip = seg_index * (rpc->msgout.max_seg_data +
 				     sizeof(struct homa_data_hdr)) +
 			sizeof(struct homa_data_hdr);
-
-	/* Try to continue scanning where we left off the last time (saves
-	 * repeatedly rescanning fragments from the beginning)
-	 */
-	if (bytes_to_skip >= rpc->msgout.cur_frag_offset) {
-		bytes_to_skip -= rpc->msgout.cur_frag_offset;
-	} else {
-		rpc->msgout.cur_frag = 0;
-		rpc->msgout.cur_frag_offset = 0;
-	}
-	while (rpc->msgout.cur_frag < rpc->msgout.num_frags) {
-		msg_frag = &rpc->msgout.frags[rpc->msgout.cur_frag];
-		if (bytes_to_skip < skb_frag_size(msg_frag))
-			break;
-		bytes_to_skip -= skb_frag_size(msg_frag);
-		rpc->msgout.cur_frag++;
-		rpc->msgout.cur_frag_offset += skb_frag_size(msg_frag);
-	}
-	msg_frags_left = rpc->msgout.num_frags - rpc->msgout.cur_frag;
 
 	/* Compute how much data from rpc->msgout.frags to include in the
 	 * packet.
@@ -315,6 +299,25 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 		     sizeof(struct homa_data_hdr);
 	*end = min_t(u32, offset + num_segs * rpc->msgout.max_seg_data,
 		     rpc->msgout.length);
+
+	/* Try to continue scanning where we left off the last time (saves
+	 * repeatedly rescanning fragments from the beginning)
+	 */
+	if (bytes_to_skip >= rpc->msgout.cur_frag_offset) {
+		bytes_to_skip -= rpc->msgout.cur_frag_offset;
+	} else {
+		rpc->msgout.cur_frag = 0;
+		rpc->msgout.cur_frag_offset = 0;
+	}
+	while (rpc->msgout.cur_frag < rpc->msgout.num_frags) {
+		msg_frag = &rpc->msgout.frags[rpc->msgout.cur_frag];
+		if (bytes_to_skip < skb_frag_size(msg_frag))
+			break;
+		bytes_to_skip -= skb_frag_size(msg_frag);
+		rpc->msgout.cur_frag++;
+		rpc->msgout.cur_frag_offset += skb_frag_size(msg_frag);
+	}
+	msg_frags_left = rpc->msgout.num_frags - rpc->msgout.cur_frag;
 
 	skb = __homa_skb_alloc(sizeof(struct homa_data_hdr));
 	if (unlikely(!skb))
