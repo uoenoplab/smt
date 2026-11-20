@@ -195,7 +195,7 @@ enum skb_drop_reason homa_add_packet(struct homa_rpc *rpc, struct sk_buff *skb)
 	struct homa_data_hdr *h = (struct homa_data_hdr *)skb->data;
 	struct homa_gap *gap, *dummy, *gap2;
 	u32 start = ntohl(h->seg.offset);
-	u32 length = homa_data_len(skb);
+	u32 length = homa_gso_data_len(skb);
 	enum skb_drop_reason reason = 0;
 	u32 end = start + length;
 
@@ -399,11 +399,25 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 					skbs[i]->data;
 			int pkt_length = homa_data_len(skbs[i]);
 			u32 offset = ntohl(h->seg.offset);
+			int data_offset = sizeof(*h);
+			int seg_end = INT_MAX;
 			int buf_bytes, chunk_size;
+			int seg_data = 0;
 			struct iov_iter iter;
 			int copied = 0;
 			char __user *dst;
 
+			if (unlikely(homa_gso_interleaved(skbs[i]))) {
+				/* An unsegmented GSO packet: a homa_seg_hdr
+				 * follows the data of each segment but the
+				 * last. Copy one segment at a time and step
+				 * over them.
+				 */
+				seg_data = skb_shinfo(skbs[i])->gso_size -
+					   sizeof(struct homa_seg_hdr);
+				seg_end = seg_data;
+				pkt_length = homa_gso_data_len(skbs[i]);
+			}
 #ifndef __UPSTREAM__ /* See strip.py */
 			if (end_offset == 0) {
 				start_offset = offset;
@@ -415,10 +429,10 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 #endif /* See strip.py */
 
 			/* Each iteration of this loop copies to one
-			 * user buffer.
+			 * user buffer, within one segment.
 			 */
 			while (copied < pkt_length) {
-				chunk_size = pkt_length - copied;
+				chunk_size = min(pkt_length, seg_end) - copied;
 				dst = homa_pool_get_buffer(rpc, offset + copied,
 							   &buf_bytes);
 				if (buf_bytes < chunk_size) {
@@ -435,12 +449,17 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 				if (error)
 					goto free_skbs;
 				error = skb_copy_datagram_iter(skbs[i],
-							       sizeof(*h) +
-							       copied,  &iter,
+							       data_offset + copied,
+							       &iter,
 							       chunk_size);
 				if (error)
 					goto free_skbs;
 				copied += chunk_size;
+				if (unlikely(copied == seg_end)) {
+					data_offset +=
+						sizeof(struct homa_seg_hdr);
+					seg_end += seg_data;
+				}
 			}
 #ifndef __UPSTREAM__ /* See strip.py */
 			end_offset = offset + pkt_length;
@@ -739,13 +758,13 @@ void homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 		 */
 #ifndef __STRIP__ /* See strip.py */
 		tt_record4("Dropping packet because no buffer space available: id %d, offset %d, length %d, old incoming %d",
-			   rpc->id, ntohl(h->seg.offset), homa_data_len(skb),
+			   rpc->id, ntohl(h->seg.offset), homa_gso_data_len(skb),
 			   rpc->msgin.granted);
 #else /* See strip.py */
 		tt_record3("Dropping packet because no buffer space available: id %d, offset %d, length %d",
-			   rpc->id, ntohl(h->seg.offset), homa_data_len(skb));
+			   rpc->id, ntohl(h->seg.offset), homa_gso_data_len(skb));
 #endif /* See strip.py */
-		INC_METRIC(dropped_data_no_bufs, homa_data_len(skb));
+		INC_METRIC(dropped_data_no_bufs, homa_gso_data_len(skb));
 		drop_reason = SKB_DROP_REASON_NOMEM;
 		goto handle_ack;
 	}

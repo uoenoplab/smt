@@ -306,10 +306,10 @@ struct homa_data_hdr {
 
 /**
  * homa_data_len() - Returns the total number of bytes in a DATA packet
- * after the homa_data_hdr. If the packet is an outgoing GSO packet, this
- * will include metadata that is interleaved with the data. For incoming
- * packets and non-GSO outgoing packets, this will be the number of bytes
- * of message data.
+ * after the homa_data_hdr. If the packet is an outgoing GSO packet, or an
+ * incoming one that nothing segmented (see homa_gso_interleaved), this
+ * will include metadata that is interleaved with the data. For other
+ * packets, this will be the number of bytes of message data.
  * @skb:   Homa DATA packet.
  * Return: see above
  */
@@ -332,6 +332,48 @@ static inline int homa_msg_bytes(struct sk_buff *skb)
 
 	return (int)homa_data_len(skb) -
 	       (segs - 1) * (int)sizeof(struct homa_seg_hdr);
+}
+
+/**
+ * homa_gso_interleaved() - Returns true if @skb is an incoming DATA packet
+ * that is still a GSO packet because nothing segmented it on the way, as
+ * over veth, loopback or virtio-net. Its data then has a homa_seg_hdr
+ * before each segment after the first. A packet from a NIC, including the
+ * head of a Homa GRO bundle, has no TCP GSO type. A GSO packet that nothing
+ * segmented is still CHECKSUM_PARTIAL, unless a program rewrote it through
+ * nfqueue; that test comes first because it avoids a read of skb_shinfo for
+ * each packet from a NIC. The gso_size test
+ * rejects strides that can't hold a homa_seg_hdr, which also guards the
+ * arithmetic in homa_gso_data_len.
+ * @skb:   Incoming DATA packet.
+ * Return: see above
+ */
+static inline bool homa_gso_interleaved(struct sk_buff *skb)
+{
+	return skb->ip_summed == CHECKSUM_PARTIAL &&
+	       (skb_shinfo(skb)->gso_type &
+		(SKB_GSO_TCPV4 | SKB_GSO_TCPV6)) &&
+	       skb_shinfo(skb)->gso_size > sizeof(struct homa_seg_hdr);
+}
+
+/**
+ * homa_gso_data_len() - Returns the number of bytes of message data in an
+ * incoming DATA packet, excluding the homa_seg_hdrs of a packet for which
+ * homa_gso_interleaved is true. Unlike homa_msg_bytes, this computes the
+ * number of segments from gso_size: virtio-net sets gso_segs to 0.
+ * @skb:   Incoming DATA packet.
+ * Return: see above
+ */
+static inline u32 homa_gso_data_len(struct sk_buff *skb)
+{
+	u32 length = homa_data_len(skb);
+
+	if (unlikely(homa_gso_interleaved(skb)) && length > 0) {
+		u32 segs = DIV_ROUND_UP(length, skb_shinfo(skb)->gso_size);
+
+		length -= (segs - 1) * sizeof(struct homa_seg_hdr);
+	}
+	return length;
 }
 
 #ifndef __STRIP__ /* See strip.py */

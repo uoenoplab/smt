@@ -945,6 +945,77 @@ TEST_F(homa_incoming, homa_add_packet__server_rpc_metrics)
 	EXPECT_EQ(1, homa_metrics_per_cpu()->server_requests_done);
 }
 #endif /* See strip.py */
+TEST_F(homa_incoming, homa_add_packet__interleaved_gso_packet)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, 99, 1000, 1000);
+	struct sk_buff *skb;
+
+	homa_message_in_init(crpc, 10000, 0);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			     &self->data.common,
+			     2800 + sizeof(struct homa_seg_hdr), 0);
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV6;
+	skb_shinfo(skb)->gso_size = 1400 + sizeof(struct homa_seg_hdr);
+	skb_shinfo(skb)->gso_segs = 2;
+	homa_add_packet(crpc, skb);
+	kfree_skb(skb);
+	EXPECT_EQ(2800, crpc->msgin.recv_end);
+	EXPECT_EQ(7200, crpc->msgin.bytes_remaining);
+	EXPECT_STREQ("", unit_print_gaps(crpc));
+	EXPECT_EQ(1, skb_queue_len(&crpc->msgin.packets));
+}
+TEST_F(homa_incoming, homa_add_packet__interleaved_gso_packet_fills_gap)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, 99, 1000, 1000);
+	struct sk_buff *skb;
+
+	homa_message_in_init(crpc, 10000, 0);
+	self->data.seg.offset = htonl(4200);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			     &self->data.common, 1400, 4200);
+	homa_add_packet(crpc, skb);
+	kfree_skb(skb);
+	EXPECT_STREQ("start 0, end 4200", unit_print_gaps(crpc));
+
+	self->data.seg.offset = htonl(1400);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			     &self->data.common,
+			     2800 + sizeof(struct homa_seg_hdr), 1400);
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV6;
+	skb_shinfo(skb)->gso_size = 1400 + sizeof(struct homa_seg_hdr);
+	skb_shinfo(skb)->gso_segs = 2;
+	homa_add_packet(crpc, skb);
+	kfree_skb(skb);
+	EXPECT_STREQ("start 0, end 1400", unit_print_gaps(crpc));
+	EXPECT_EQ(5600, crpc->msgin.recv_end);
+}
+TEST_F(homa_incoming, homa_add_packet__gso_stride_too_small)
+{
+	/* A gso_size that cannot hold a homa_seg_hdr is not the
+	 * interleaved format: the data is taken as contiguous.
+	 */
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, 99, 1000, 1000);
+	struct sk_buff *skb;
+
+	homa_message_in_init(crpc, 10000, 0);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			     &self->data.common, 2800, 0);
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV6;
+	skb_shinfo(skb)->gso_size = sizeof(struct homa_seg_hdr);
+	skb_shinfo(skb)->gso_segs = 2;
+	homa_add_packet(crpc, skb);
+	kfree_skb(skb);
+	EXPECT_EQ(2800, crpc->msgin.recv_end);
+}
 
 TEST_F(homa_incoming, homa_copy_to_user__basics)
 {
@@ -1080,6 +1151,96 @@ TEST_F(homa_incoming, homa_copy_to_user__many_chunks_for_one_skb)
 			"skb_copy_datagram_iter: 512 bytes to 0x1000600: 102536-103047; "
 			"skb_copy_datagram_iter: 512 bytes to 0x1000800: 103048-103559; "
 			"skb_copy_datagram_iter: 440 bytes to 0x1000a00: 103560-103999",
+			unit_log_get());
+}
+TEST_F(homa_incoming, homa_add_packet__unsegmented_gso_packet_from_virtio)
+{
+	/* virtio-net sets gso_segs to 0 and adds SKB_GSO_DODGY. */
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, 99, 1000, 1000);
+	struct sk_buff *skb;
+
+	homa_message_in_init(crpc, 10000, 0);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			     &self->data.common,
+			     2800 + sizeof(struct homa_seg_hdr), 0);
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV6 | SKB_GSO_DODGY;
+	skb_shinfo(skb)->gso_size = 1400 + sizeof(struct homa_seg_hdr);
+	skb_shinfo(skb)->gso_segs = 0;
+	homa_add_packet(crpc, skb);
+	kfree_skb(skb);
+	EXPECT_EQ(2800, crpc->msgin.recv_end);
+	EXPECT_EQ(7200, crpc->msgin.bytes_remaining);
+}
+TEST_F(homa_incoming, homa_copy_to_user__interleaved_gso_packet)
+{
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			self->server_ip, self->server_port, self->client_id,
+			1000, 4000);
+	ASSERT_NE(NULL, crpc);
+	self->data.msg_length = htonl(4000);
+	skb = mock_skb_alloc(self->server_ip, self->client_ip,
+			     &self->data.common,
+			     2800 + sizeof(struct homa_seg_hdr), 0);
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV6;
+	skb_shinfo(skb)->gso_size = 1400 + sizeof(struct homa_seg_hdr);
+	skb_shinfo(skb)->gso_segs = 2;
+	homa_data_pkt(skb, crpc);
+	EXPECT_EQ(1, skb_queue_len(&crpc->msgin.packets));
+
+	unit_log_clear();
+	mock_copy_to_user_dont_copy = -1;
+	homa_rpc_lock(crpc);
+	EXPECT_EQ(0, -homa_copy_to_user(crpc));
+	homa_rpc_unlock(crpc);
+	/* Bytes 1400-1403 of the payload are the embedded homa_seg_hdr:
+	 * they are skipped, and the second segment lands at message
+	 * offset 1400 (user address 0x1000578).
+	 */
+	EXPECT_STREQ("skb_copy_datagram_iter: 1400 bytes to 0x1000000: 0-1399; "
+			"skb_copy_datagram_iter: 1400 bytes to 0x1000578: 1404-2803",
+			unit_log_get());
+	EXPECT_EQ(0, skb_queue_len(&crpc->msgin.packets));
+}
+TEST_F(homa_incoming, homa_copy_to_user__gso_packet_crosses_bpage)
+{
+	/* Three segments, the last one short, starting 700 bytes before
+	 * the end of the first bpage.
+	 */
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			self->server_ip, self->server_port, self->client_id,
+			1000, 70000);
+	ASSERT_NE(NULL, crpc);
+	self->data.msg_length = htonl(70000);
+	self->data.seg.offset = htonl(65536 - 700);
+	skb = mock_skb_alloc(self->server_ip, self->client_ip,
+			     &self->data.common,
+			     3400 + 2 * sizeof(struct homa_seg_hdr), 0);
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV6;
+	skb_shinfo(skb)->gso_size = 1400 + sizeof(struct homa_seg_hdr);
+	skb_shinfo(skb)->gso_segs = 3;
+	homa_data_pkt(skb, crpc);
+	EXPECT_EQ(1, skb_queue_len(&crpc->msgin.packets));
+
+	unit_log_clear();
+	mock_copy_to_user_dont_copy = -1;
+	homa_rpc_lock(crpc);
+	EXPECT_EQ(0, -homa_copy_to_user(crpc));
+	homa_rpc_unlock(crpc);
+	EXPECT_STREQ("skb_copy_datagram_iter: 700 bytes to 0x100fd44: 0-699; "
+			"skb_copy_datagram_iter: 700 bytes to 0x1010000: 700-1399; "
+			"skb_copy_datagram_iter: 1400 bytes to 0x10102bc: 1404-2803; "
+			"skb_copy_datagram_iter: 600 bytes to 0x1010834: 2808-3407",
 			unit_log_get());
 }
 TEST_F(homa_incoming, homa_copy_to_user__skb_data_extends_past_message_end)
