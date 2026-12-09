@@ -38,7 +38,7 @@ endif
 
 WARNS :=     -Wall -Wundef -Wno-trigraphs -Wno-sign-compare -Wuninitialized \
 		-Wno-strict-aliasing -Wunused-but-set-variable -Werror
-CFLAGS :=    -std=gnu11 $(WARNS) -Wstrict-prototypes -MD -no-pie -g \
+CFLAGS :=    -std=gnu11 $(WARNS) -Wno-pointer-sign -Wstrict-prototypes -MD -no-pie -g \
 		$(CINCLUDES) $(DEFS) -fsanitize=address \
 		-fno-omit-frame-pointer -fms-extensions
 CCFLAGS :=   -std=c++11 $(WARNS) -MD -g $(CCINCLUDES) $(DEFS) \

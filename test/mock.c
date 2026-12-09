@@ -53,6 +53,7 @@ int mock_ip6_xmit_errors;
 int mock_ip_queue_xmit_errors;
 int mock_kmalloc_errors;
 int mock_kthread_create_errors;
+int mock_not_local_errors;
 int mock_prepare_to_wait_errors;
 int mock_register_protosw_errors;
 int mock_register_qdisc_errors;
@@ -1026,6 +1027,21 @@ struct dst_entry *ipv4_dst_check(struct dst_entry *dst, u32 cookie)
 unsigned int ipv4_mtu(const struct dst_entry *dst)
 {
 	return mock_mtu;
+}
+
+struct net_device *__ip_dev_find(struct net *net, __be32 addr, bool devref)
+{
+	if (mock_check_error(&mock_not_local_errors))
+		return NULL;
+	return &mock_devices[0];
+}
+
+int ipv6_chk_addr(struct net *net, const struct in6_addr *addr,
+		  const struct net_device *dev, int strict)
+{
+	if (mock_check_error(&mock_not_local_errors))
+		return 0;
+	return 1;
 }
 
 struct rtable *ip_route_output_flow(struct net *net, struct flowi4 *flp4,
@@ -3082,6 +3098,7 @@ void mock_teardown(void)
 		FAIL(" active memcg still set at end of test");
 		mock_active_memcg = NULL;
 	}
+	mock_not_local_errors = 0;
 	mock_route_errors = 0;
 	mock_trylock_errors = 0;
 	mock_vmalloc_errors = 0;

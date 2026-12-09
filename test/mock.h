@@ -240,6 +240,7 @@ extern int         mock_mtu;
 extern struct netdev_queue
 		   mock_net_queue;
 extern int         mock_netif_schedule_calls;
+extern int         mock_not_local_errors;
 extern struct net  mock_nets[];
 extern int         mock_num_numas;
 extern int         mock_numa_nodes[20];

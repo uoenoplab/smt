@@ -295,6 +295,60 @@ TEST_F(homa_offload, homa_gro_receive__fast_grant_optimization)
 	kfree_skb(skb);
 	kfree_skb(skb3);
 }
+TEST_F(homa_offload, homa_gro_receive__not_local_no_merge)
+{
+	struct in6_addr other_ip = unit_get_in_addr("1.2.3.5");
+	struct sk_buff *skb;
+	int flush;
+
+	cur_offload_core->held_skb = self->skb2;
+	cur_offload_core->held_bucket = 2;
+	skb = mock_skb_alloc(&self->src_ip, &other_ip, &self->header.common,
+			     1400, 0);
+	NAPI_GRO_CB(skb)->flush = 0;
+	mock_not_local_errors = 1;
+	EXPECT_EQ(NULL, homa_gro_receive(&self->napi.gro.hash[3].list, skb));
+	flush = NAPI_GRO_CB(skb)->flush;
+	EXPECT_EQ(1, flush);
+	EXPECT_EQ(1, NAPI_GRO_CB(self->skb2)->count);
+	EXPECT_EQ(self->skb2, cur_offload_core->held_skb);
+	kfree_skb(skb);
+}
+TEST_F(homa_offload, homa_gro_receive__same_dest_as_held_skb)
+{
+	struct sk_buff *skb;
+
+	/* The lookup would fail, but it isn't needed. */
+	cur_offload_core->held_skb = self->skb2;
+	cur_offload_core->held_bucket = 2;
+	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip, &self->header.common,
+			     1400, 0);
+	skb->hash = 3;
+	mock_not_local_errors = 1;
+	EXPECT_EQ(NULL, homa_gro_receive(&self->napi.gro.hash[3].list, skb));
+	EXPECT_EQ(2, NAPI_GRO_CB(self->skb2)->count);
+	EXPECT_EQ(1, mock_not_local_errors);
+	mock_not_local_errors = 0;
+}
+TEST_F(homa_offload, homa_gro_receive__not_local_no_bypass)
+{
+	struct sk_buff *skb;
+	int flush;
+
+	self->homa.gro_policy |= HOMA_GRO_SHORT_BYPASS;
+	cur_offload_core->last_gro = 400;
+	self->header.msg_length = htonl(1400);
+	self->header.incoming = htonl(1400);
+	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip, &self->header.common,
+			     1400, 0);
+	NAPI_GRO_CB(skb)->flush = 0;
+	mock_not_local_errors = 3;
+	ASSERT_EQ(NULL, homa_gro_receive(&self->empty_list, skb));
+	flush = NAPI_GRO_CB(skb)->flush;
+	EXPECT_EQ(1, flush);
+	EXPECT_EQ(0, homa_metrics_per_cpu()->gro_data_bypasses);
+	kfree_skb(skb);
+}
 TEST_F(homa_offload, homa_gro_receive__no_held_skb)
 {
 	struct sk_buff *skb;

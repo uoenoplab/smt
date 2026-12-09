@@ -8,6 +8,9 @@
 #include "homa_offload.h"
 #include "homa_qdisc.h"
 
+#include <linux/inetdevice.h>
+#include <net/addrconf.h>
+
 DEFINE_PER_CPU(struct homa_offload_core, homa_offload_core);
 
 #define CORES_TO_CHECK 4
@@ -202,6 +205,40 @@ struct sk_buff *homa_gso_segment(struct sk_buff *skb,
 }
 
 /**
+ * homa_gro_is_local() - Returns true if @skb is addressed to this host,
+ * that is, its destination is an address in the network namespace of the
+ * device that received it.
+ * @skb:   Incoming Homa packet; its network header must be set.
+ * Return: See above.
+ */
+static bool homa_gro_is_local(struct sk_buff *skb)
+{
+	struct net *net = dev_net(skb->dev);
+
+	if (skb_is_ipv6(skb))
+		return ipv6_chk_addr(net, &ipv6_hdr(skb)->daddr, skb->dev,
+				     0);
+	return __ip_dev_find(net, ip_hdr(skb)->daddr, false);
+}
+
+/**
+ * homa_gro_same_dest() - Returns true if two incoming packets have the same
+ * destination address and arrived on the same device.
+ * @a:      First packet.
+ * @b:      Second packet.
+ * Return:  See above.
+ */
+static bool homa_gro_same_dest(struct sk_buff *a, struct sk_buff *b)
+{
+	if (a->dev != b->dev || skb_is_ipv6(a) != skb_is_ipv6(b))
+		return false;
+	if (skb_is_ipv6(a))
+		return ipv6_addr_equal(&ipv6_hdr(a)->daddr,
+				       &ipv6_hdr(b)->daddr);
+	return ip_hdr(a)->daddr == ip_hdr(b)->daddr;
+}
+
+/**
  * homa_gro_receive() - Invoked for each input packet at a very low
  * level in the stack to perform GRO. However, this code does GRO in an
  * unusual way: it simply aggregates all packets targeted to a particular
@@ -257,6 +294,7 @@ struct sk_buff *homa_gro_receive(struct list_head *held_list,
 	// }
 
 	h_new = (struct homa_data_hdr *)skb_transport_header(skb);
+
 	offload_core = &per_cpu(homa_offload_core, smp_processor_id());
 	busy = (now - READ_ONCE(offload_core->last_gro)) < homa->gro_busy_cycles;
 	WRITE_ONCE(offload_core->last_active, now);
@@ -274,7 +312,7 @@ struct sk_buff *homa_gro_receive(struct list_head *held_list,
 			   ntohl(h_new->seg.offset), priority);
 		if (homa_data_len(skb) == ntohl(h_new->msg_length) &&
 		    (homa->gro_policy & HOMA_GRO_SHORT_BYPASS) &&
-		    !busy) {
+		    !busy && homa_gro_is_local(skb)) {
 			INC_METRIC(gro_data_bypasses, 1);
 			goto bypass;
 		}
@@ -289,7 +327,8 @@ struct sk_buff *homa_gro_receive(struct list_head *held_list,
 		 * a significant difference in throughput for large
 		 * messages, especially when the system is loaded.
 		 */
-		if ((homa->gro_policy & HOMA_GRO_FAST_GRANTS) && !busy) {
+		if ((homa->gro_policy & HOMA_GRO_FAST_GRANTS) && !busy &&
+		    homa_gro_is_local(skb)) {
 			INC_METRIC(gro_grant_bypasses, 1);
 			goto bypass;
 		}
@@ -362,6 +401,13 @@ struct sk_buff *homa_gro_receive(struct list_head *held_list,
 				continue;
 			}
 
+			/* held_skb is for this host, so most packets need no
+			 * lookup.
+			 */
+			if (!homa_gro_same_dest(held_skb, skb) &&
+			    !homa_gro_is_local(skb))
+				goto not_local;
+
 			/* Aggregate skb into held_skb. We don't update the
 			 * length of held_skb because we'll eventually split
 			 * it up and process each skb independently.
@@ -405,6 +451,9 @@ struct sk_buff *homa_gro_receive(struct list_head *held_list,
 		}
 	}
 
+	if (!homa_gro_is_local(skb))
+		goto not_local;
+
 	/* There was no existing Homa packet that this packet could be
 	 * batched with, so this packet will become the new merge_skb.
 	 * If the packet is sent up the stack before another packet
@@ -422,6 +471,17 @@ done:
 	homa_qdisc_pacer_check(homa);
 	WRITE_ONCE(offload_core->last_gro, homa_clock());
 	return result;
+
+not_local:
+	/* Only merge or bypass packets addressed to this host. Any other
+	 * packet is for another host or another network namespace (e.g. a
+	 * container behind this host) and must be left to the IP layer: a
+	 * merged packet can hold packets for several destinations and
+	 * can't be segmented on the forward path, and homa_softirq would
+	 * look a bypassed packet up in this host's namespace.
+	 */
+	NAPI_GRO_CB(skb)->flush = 1;
+	return NULL;
 
 bypass:
 	/* Record SoftIRQ cycles in a different metric to reflect that
