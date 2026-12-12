@@ -486,8 +486,6 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 		if (unlikely(len <= 0))
 			continue;
 		if (unlikely(nsg_total >= SMT_MAX_CRYPT_SG - 4)) {
-			smt_pr_err("%s: sgvec overflow (%d skbs)\n",
-				   __func__, n);
 			ret = -EMSGSIZE;
 			goto out;
 		}
@@ -522,8 +520,6 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 			nsg = skb_to_sgvec_nomark(skb, &sg[nsg_total], offset,
 						  len);
 			if (nsg <= 0) {
-				smt_pr_err("%s: skb_to_sgvec_nomark failed %d\n",
-					   __func__, nsg);
 				ret = nsg < 0 ? nsg : -EINVAL;
 				goto out;
 			}
@@ -618,6 +614,8 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 #endif
 	ret = 0;
 out:
+	if (ret == -EBADMSG)
+		INC_METRIC(smt_decrypt_errors, 1);
 	smt_sw_push_crypto(sw_ctx, crypto);
 	return ret;
 }

@@ -219,7 +219,7 @@ each GSO packet (smt-ng-split 92c3f11d). 12 threads, 10 s cells, means of
 | `homa_qdisc.c` | a deferred SMT packet takes its offset and end from `smt_tx_skb_offset` and `smt_tx_skb_end`, because its `homa_seg_hdr`s are in the ciphertext |
 | `homa_plumbing.c` | the `SOL_TLS` setsockopt, the sysctls `smt_sw_pool_init`, `smt_key_idle_secs`, `debug_only_smt_fixed_key` and `smt_record_segs`, load and unload. No TCP hijacking |
 | `homa_timer.c` | deletes the keys that no RPC used for `smt_key_idle_secs`, about once a second |
-| `homa_metrics.c`, `homa_metrics.h` | `smt_replay_drops`, `smt_replay_too_old` |
+| `homa_metrics.c`, `homa_metrics.h` | `smt_replay_drops`, `smt_replay_too_old`, `smt_decrypt_errors` |
 | `timetrace.h` | `ENABLE_TIME_TRACE` can come from the build |
 
 ## Design
