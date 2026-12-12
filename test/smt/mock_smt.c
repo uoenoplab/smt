@@ -70,6 +70,11 @@ void __bitmap_clear(unsigned long *map, unsigned int start, int len)
 		__clear_bit(start, map);
 }
 
+int ___ratelimit(struct ratelimit_state *rs, const char *func)
+{
+	return 0;
+}
+
 /* A pool without AEAD requests, with the reference count of the real one. */
 struct smt_sw_context *smt_sw_ctx_alloc(const union tls_crypto_context *info,
 					int n)
