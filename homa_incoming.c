@@ -523,7 +523,6 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 							     &delivered);
 
 				if (smt_err) {
-					INC_METRIC(smt_decrypt_errors, 1);
 					pr_warn_ratelimited("smt: decrypt failed %d id %lld record_len %d record_offset %d\n",
 							    smt_err, rpc->id,
 							    rec_len,
