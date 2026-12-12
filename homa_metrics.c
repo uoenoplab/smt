@@ -438,6 +438,8 @@ char *homa_metrics_print(void)
 		  "Packets dropped as replays of SMT requests\n");
 		M("smt_replay_too_old", m->smt_replay_too_old,
 		  "Packets dropped as SMT requests older than the replay window\n");
+		M("smt_decrypt_errors", m->smt_decrypt_errors,
+		  "SMT records that failed to decrypt or authenticate\n");
 #endif /* CONFIG_SMT */
 		for (i = 0; i < NUM_TEMP_METRICS;  i++) {
 			snprintf(name, sizeof(name), "temp%d", i);

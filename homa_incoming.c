@@ -482,9 +482,8 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 				break;
 			}
 			if (count > MAX_SKBS) {
-				smt_pr_err("%s: rpc %lld record needs %d pkts, MAX_SKBS=%d\n",
-					   __func__, rpc->id, count,
-					   MAX_SKBS);
+				pr_warn_ratelimited("smt: rpc %lld record needs %d pkts, MAX_SKBS=%d\n",
+						    rpc->id, count, MAX_SKBS);
 				error = -EINVAL;
 				break;
 			}
@@ -524,23 +523,11 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 							     &delivered);
 
 				if (smt_err) {
-					int dump_i;
-
-					smt_pr_err("smt_sw_decrypt failed %d id %lld n=%d record_len=%d record_offset=%d copied=%d\n",
-						   smt_err, rpc->id, n,
-						   rec_len,
-						   rec_offset,
-						   rec_copied);
-					for (dump_i = 0; dump_i < n; dump_i++) {
-						struct sk_buff *dump_skb = skbs[dump_i];
-						struct smt_rx_logical_info *info =
-							SMT_RX_INFO(dump_skb);
-
-						smt_pr_err("skbs[%d]: skb=%px len=%u start=%d length=%d end=%d record_len=%d\n",
-						       dump_i, dump_skb, dump_skb->len,
-						       info->start, info->length,
-						       info->end, info->record_data_len);
-					}
+					INC_METRIC(smt_decrypt_errors, 1);
+					pr_warn_ratelimited("smt: decrypt failed %d id %lld record_len %d record_offset %d\n",
+							    smt_err, rpc->id,
+							    rec_len,
+							    rec_offset);
 					error = -EBADMSG;
 					goto free_skbs;
 				}
