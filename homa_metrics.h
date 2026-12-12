@@ -826,6 +826,12 @@ struct homa_metrics {
 	 * a server RPC for a request older than the replay window.
 	 */
 	u64 smt_replay_too_old;
+
+	/**
+	 * @smt_decrypt_errors: SMT records that failed to decrypt or
+	 * authenticate.
+	 */
+	u64 smt_decrypt_errors;
 #endif /* CONFIG_SMT */
 
 	/** @temp: For temporary use during testing. */
