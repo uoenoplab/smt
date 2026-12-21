@@ -156,7 +156,9 @@ struct smt_context {
 struct smt_sw_crypto {
 	struct crypto_aead *tfm;
 	struct aead_request *aead_req;
-	/* AAD for one TX record; the sg list can't point at the stack. */
+	/* AAD for one record whose own header can't hold it; the sg list
+	 * can't point at the stack.
+	 */
 	u8 aad[SMT_RECORD_PRE_MAX];
 	struct scatterlist crypt_sg[SMT_MAX_CRYPT_SG];
 	/* Where smt_sw_decrypt writes a record that goes straight into the
@@ -398,6 +400,22 @@ static inline int smt_rx_rec_data_len(struct homa_rpc *rpc, int wire)
 
 	return body - DIV_ROUND_UP(body, stride) * SMT_SEG_HDR -
 	       SMT_RPC(rpc)->rec_pre;
+}
+
+/* Wire bytes of each full record in a GSO packet that nothing segmented,
+ * @wire being its payload: rec_segs segments, or the whole packet from a
+ * sender that puts one record in each GSO packet (see
+ * smt_calc_rx_logical_info).
+ */
+static inline int smt_rx_full_rec_wire(struct homa_rpc *rpc,
+				       struct sk_buff *skb, int wire)
+{
+	u32 rec_segs = smt_rx_rec_segs(skb);
+
+	if (!rec_segs || rec_segs > SMT_MAX_RECORD_SEGS)
+		return wire;
+	return rec_segs * (SMT_RPC(rpc)->smt_max_pkt_data +
+			   (int)sizeof(struct homa_seg_hdr));
 }
 
 /* Message offset of segment @seg of the record that starts at @rec_offset. */

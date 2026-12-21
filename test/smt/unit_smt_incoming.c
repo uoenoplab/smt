@@ -163,3 +163,40 @@ TEST_F(smt_incoming, smt_calc_rx_logical_info__one_record_in_gso_packet)
 	b = segment(self, srpc, 13, 1000, SMT_MAX_RECORD_SEGS + 1);
 	EXPECT_EQ(a.start, b.start);
 }
+TEST_F(smt_incoming, smt_calc_rx_logical_info__unsegmented_gso_packet)
+{
+	struct homa_rpc *srpc = request(self, 10, false);
+	struct smt_rx_logical_info info;
+	struct homa_data_hdr h = {};
+	int stride, data, rec;
+	struct sk_buff *skb;
+
+	ASSERT_NE(NULL, srpc);
+	stride = SMT_RPC(srpc)->smt_max_pkt_data + sizeof(struct homa_seg_hdr);
+	data = SMT_SEG_DATA(SMT_RPC(srpc)->smt_max_pkt_data);
+	rec = 3 * data - SMT_RPC(srpc)->rec_pre - SMT_RPC(srpc)->rec_post;
+
+	/* Two full records of 3 segments, then a record of 2 segments, as
+	 * veth delivers them from a sender on this host. The IP id is not
+	 * used.
+	 */
+	h.common.type = DATA;
+	h.common.window = htons(3);
+	h.pad[1] = 1000 >> 8;
+	h.pad[2] = 1000 & 0xff;
+	skb = mock_skb_alloc(self->client_ip, self->server_ip, &h.common,
+			     8 * stride - sizeof(struct homa_seg_hdr), 0);
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV4;
+	skb_shinfo(skb)->gso_size = stride;
+	ip_hdr(skb)->id = htons(7);
+	info = smt_calc_rx_logical_info(srpc, skb);
+	kfree_skb(skb);
+
+	EXPECT_EQ(1000, info.start);
+	EXPECT_EQ(2 * rec + 2 * data - SMT_RPC(srpc)->rec_pre -
+		  SMT_RPC(srpc)->rec_post, info.length);
+	EXPECT_EQ(info.start + info.length, info.end);
+	EXPECT_EQ(1000, info.record_data_offset);
+	EXPECT_EQ(info.length, info.record_data_len);
+}

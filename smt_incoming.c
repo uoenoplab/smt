@@ -4,6 +4,35 @@
 
 #include "homa_peer.h"
 
+/* Message bytes in a GSO packet that nothing segmented (see
+ * homa_gso_interleaved), as over veth or netkit from a sender on this host.
+ * Its records follow each other from the start of its payload; all but the
+ * last are full and take rec_segs segments. A length of -1 makes
+ * homa_add_packet drop the packet: the copy without decryption takes one
+ * record per segment.
+ */
+static struct smt_rx_logical_info smt_calc_rx_gso_info(struct homa_rpc *rpc,
+							struct sk_buff *skb)
+{
+	int wire = skb->len - skb_transport_offset(skb) - SMT_SW_SGVEC_OFFSET;
+	struct smt_rx_logical_info info = {};
+	int full, last;
+
+	info.start = smt_gso_offset(skb);
+	if (IS_ENABLED(CONFIG_SMT_NOCRYPTO) || unlikely(wire <= 0)) {
+		info.length = -1;
+		return info;
+	}
+	full = smt_rx_full_rec_wire(rpc, skb, wire);
+	last = wire - (DIV_ROUND_UP(wire, full) - 1) * full;
+	info.length = (wire - last) / full * smt_rx_rec_data_len(rpc, full) +
+		      smt_rx_rec_data_len(rpc, last);
+	info.end = info.start + info.length;
+	info.record_data_offset = info.start;
+	info.record_data_len = info.length;
+	return info;
+}
+
 struct smt_rx_logical_info smt_calc_rx_logical_info(struct homa_rpc *rpc,
 						    struct sk_buff *skb)
 {
@@ -11,6 +40,9 @@ struct smt_rx_logical_info smt_calc_rx_logical_info(struct homa_rpc *rpc,
 	u16 seg = smt_logical_ip_id(skb);
 	u32 rec_offset = smt_gso_offset(skb);
 	u32 rec_segs = smt_rx_rec_segs(skb);
+
+	if (unlikely(homa_gso_interleaved(skb)))
+		return smt_calc_rx_gso_info(rpc, skb);
 
 	/* All records of a GSO packet but its last are full. With no (or an
 	 * impossible) rec_segs the GSO packet is one record.

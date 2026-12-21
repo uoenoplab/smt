@@ -232,6 +232,39 @@ static int smt_sw_do_crypt(struct smt_sw_crypto *crypto,
 }
 
 /**
+ * smt_sw_aad() - Write the AAD of a record to crypto->aad: in TLS 1.2 the
+ * sequence number then the header with the plaintext length, in TLS 1.3
+ * the record header (its length counts the tag).
+ * @rpc:          The SMT RPC owning the record.
+ * @crypto:       Pool entry sealing or opening the record.
+ * @seq:          The record's sequence number.
+ * @payload_len:  Bytes of plaintext in the record (seg_hdrs, data and, in
+ *                TLS 1.3, the content type).
+ * Return:        Bytes of AAD.
+ */
+static int smt_sw_aad(struct homa_rpc *rpc, struct smt_sw_crypto *crypto,
+		      u64 seq, int payload_len)
+{
+	int aad_len, len;
+	u8 *hdr;
+
+	if (smt_rpc_tls13(rpc)) {
+		aad_len = TLS_HEADER_SIZE;
+		len = payload_len + TLS_CIPHER_AES_GCM_128_TAG_SIZE;
+	} else {
+		aad_len = TLS_HEADER_SIZE + TLS_CIPHER_AES_GCM_128_REC_SEQ_SIZE;
+		len = payload_len;
+		put_unaligned_be64(seq, crypto->aad);
+	}
+	hdr = crypto->aad + aad_len - TLS_HEADER_SIZE;
+	hdr[0] = 0x17;
+	hdr[1] = 0x03;
+	hdr[2] = 0x03;
+	put_unaligned_be16(len, hdr + 3);
+	return aad_len;
+}
+
+/**
  * smt_sw_encrypt() - Encrypt one outgoing record in place in
  * rpc->msgout.frags.
  * @rpc:          The SMT RPC owning the record.
@@ -251,36 +284,18 @@ int smt_sw_encrypt(struct homa_rpc *rpc, u32 rec,
 	u64 seq = get_unaligned_be64(r->rec_seq) + rec;
 	u8 iv[TLS_CIPHER_AES_GCM_128_SALT_SIZE +
 	      TLS_CIPHER_AES_GCM_128_IV_SIZE];
-	int aad_len, len;
-	u8 *hdr;
 	int frags_left = pos->num_frags;
 	skb_frag_t *frag = pos->frag;
 	int off = pos->offset;
 	struct smt_sw_crypto *crypto;
 	struct scatterlist *sg;
-	int nsg, ret;
+	int aad_len, nsg, ret;
 
 	crypto = smt_sw_borrow_crypto(rpc, 1);
 	if (IS_ERR(crypto))
 		return PTR_ERR(crypto);
 
-	/* AAD: in TLS 1.2 the sequence number then the header with the
-	 * plaintext length, in TLS 1.3 the record header (length counts the
-	 * tag).
-	 */
-	if (smt_rpc_tls13(rpc)) {
-		aad_len = TLS_HEADER_SIZE;
-		len = payload_len + TLS_CIPHER_AES_GCM_128_TAG_SIZE;
-	} else {
-		aad_len = TLS_HEADER_SIZE + TLS_CIPHER_AES_GCM_128_REC_SEQ_SIZE;
-		len = payload_len;
-		put_unaligned_be64(seq, crypto->aad);
-	}
-	hdr = crypto->aad + aad_len - TLS_HEADER_SIZE;
-	hdr[0] = 0x17;
-	hdr[1] = 0x03;
-	hdr[2] = 0x03;
-	put_unaligned_be16(len, hdr + 3);
+	aad_len = smt_sw_aad(rpc, crypto, seq, payload_len);
 	smt_nonce(iv, r->iv, seq);
 
 	sg = crypto->crypt_sg;
@@ -466,15 +481,116 @@ static int smt_sw_rx_zc_tls13(struct homa_rpc *rpc,
 }
 
 /**
+ * smt_sw_rx_done() - Account for a record that authenticated: advance the
+ * receive sequence number and, for a request's first record, the replay
+ * window.
+ * @rpc:         SMT RPC.
+ * @rec_offset:  Message offset of the record's data.
+ */
+static void smt_sw_rx_done(struct homa_rpc *rpc, int rec_offset)
+{
+	struct smt_rpc_sw_context *r = smt_rpc_sw_rx(rpc);
+
+	smt_bigint_increment(r->rec_seq, sizeof(r->rec_seq));
+#ifndef CONFIG_SMT_NO_REPLAY_GUARD
+	if (!homa_is_client(rpc->id) && rec_offset == 0)
+		smt_replay_accept(rpc);
+#endif
+}
+
+/**
+ * smt_sw_decrypt_gso() - Decrypt the records of a GSO packet that nothing
+ * segmented (see homa_gso_interleaved) straight into the user's buffers.
+ * Such a packet comes from a sender on this host, and its frags are the
+ * sender's rpc->msgout.frags, which keep the ciphertext for
+ * retransmission: nothing in the packet is written, the AAD included.
+ * @rpc:         SMT RPC.
+ * @skb:         The packet, skb->data at its Homa header. Its records
+ *               follow each other from offset SMT_SW_SGVEC_OFFSET.
+ * @rec_offset:  Message offset of the data of the packet's first record.
+ * @len:         Bytes of data in the packet's records.
+ * Return:       Zero for success, otherwise a negative errno.
+ */
+static int smt_sw_decrypt_gso(struct homa_rpc *rpc, struct sk_buff *skb,
+			      int rec_offset, int len)
+{
+	struct smt_rpc_sw_context *r = smt_rpc_sw_rx(rpc);
+	struct smt_sw_context *sw_ctx = SMT_RPC(rpc)->ctx->offload_rx;
+	int pos = SMT_SW_SGVEC_OFFSET;
+	int full = smt_rx_full_rec_wire(rpc, skb, skb->len - pos);
+	u8 iv[TLS_CIPHER_AES_GCM_128_SALT_SIZE +
+	      TLS_CIPHER_AES_GCM_128_IV_SIZE];
+	struct smt_sw_crypto *crypto;
+	int ret = 0;
+
+	crypto = smt_sw_borrow_crypto(rpc, 0);
+	if (IS_ERR(crypto))
+		return PTR_ERR(crypto);
+
+	while (pos < skb->len) {
+		int wire = min(full, (int)skb->len - pos);
+		int rec_len = smt_rx_rec_data_len(rpc, wire);
+		int out_len = wire - SMT_RPC(rpc)->rec_pre -
+			      TLS_CIPHER_AES_GCM_128_TAG_SIZE;
+		u64 seq = get_unaligned_be64(r->rec_seq);
+		struct scatterlist *sg = crypto->crypt_sg;
+		int aad_len, nsg;
+
+		if (unlikely(rec_len <= 0 || rec_len > len)) {
+			ret = -EBADMSG;
+			break;
+		}
+		aad_len = smt_sw_aad(rpc, crypto, seq, out_len);
+		sg_init_table(sg, skb_shinfo(skb)->nr_frags + 2);
+		sg_set_buf(&sg[0], crypto->aad, aad_len);
+		nsg = skb_to_sgvec_nomark(skb, &sg[1], pos + aad_len,
+					  wire - aad_len);
+		if (unlikely(nsg <= 0)) {
+			ret = nsg ?: -EINVAL;
+			break;
+		}
+		sg_mark_end(&sg[nsg]);
+
+		ret = smt_sw_rx_zc_sg(rpc, crypto, rec_offset, rec_len,
+				      out_len);
+		if (unlikely(ret))
+			break;
+		smt_nonce(iv, r->iv, seq);
+		ret = smt_sw_do_crypt(crypto, sg, crypto->zc_sg, aad_len,
+				      wire - aad_len, iv, false);
+		if (unlikely(ret))
+			break;
+		if (smt_rpc_tls13(rpc)) {
+			ret = smt_sw_rx_zc_tls13(rpc, crypto,
+						 rec_offset + rec_len);
+			if (unlikely(ret))
+				break;
+		}
+		smt_sw_rx_done(rpc, rec_offset);
+		pos += wire;
+		rec_offset += rec_len;
+		len -= rec_len;
+	}
+	if (!ret && len)
+		ret = -EBADMSG;
+	if (ret == -EBADMSG)
+		INC_METRIC(smt_decrypt_errors, 1);
+	smt_sw_push_crypto(sw_ctx, crypto);
+	return ret;
+}
+
+/**
  * smt_sw_decrypt() - Decrypt an assembled record, in place or straight into
  * the user's buffers: always for frags lent by a sender on this host
  * (SKBFL_SHARED_FRAG, see smt_tx_skb_hdr), and with CONFIG_SMT_RX_ZC for a
  * large enough record.
  * @rpc:        SMT RPC.
  * @skbs:       Array of skbs that together form exactly one TLS record, in
- *              order. The first skb must be the record's first segment and
- *              carry smt_h in its linear part at offset
- *              SMT_SW_SGVEC_OFFSET. The last skb must carry the trailer.
+ *              order, or one GSO packet that nothing segmented, which holds
+ *              whole records (see smt_sw_decrypt_gso). The first skb must
+ *              be the record's first segment and carry smt_h in its linear
+ *              part at offset SMT_SW_SGVEC_OFFSET. The last skb must carry
+ *              the trailer.
  * @n:          Number of skbs.
  * @rec_offset: Message offset of the record's data.
  * @rec_len:    Bytes of data in the record.
@@ -506,6 +622,12 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 
 	if (n <= 0)
 		return -EINVAL;
+
+	if (unlikely(homa_gso_interleaved(skbs[0]))) {
+		ret = smt_sw_decrypt_gso(rpc, skbs[0], rec_offset, rec_len);
+		*delivered = !ret;
+		return ret;
+	}
 
 	crypto = smt_sw_borrow_crypto(rpc, 0);
 	if (IS_ERR(crypto))
@@ -657,13 +779,8 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 			goto out;
 	}
 
-	smt_bigint_increment(r->rec_seq, sizeof(r->rec_seq));
+	smt_sw_rx_done(rpc, rec_offset);
 	*delivered = dst != sg;
-#ifndef CONFIG_SMT_NO_REPLAY_GUARD
-	if (!homa_is_client(rpc->id) &&
-	    SMT_RX_INFO(skbs[0])->record_data_offset == 0)
-		smt_replay_accept(rpc);
-#endif
 	ret = 0;
 out:
 	if (ret == -EBADMSG)
