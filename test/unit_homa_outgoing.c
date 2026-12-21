@@ -1526,6 +1526,45 @@ TEST_F(homa_outgoing, homa_xmit_data__continue_after_error_in_homa_tx_skb_send)
 	EXPECT_EQ(6000, crpc->msgout.next_xmit_offset);
 }
 #ifndef __STRIP__ /* See strip.py */
+/* Let a second sender finish the message before the first relocks. */
+static void finish_xmit_hook(char *id)
+{
+	struct homa_rpc *rpc = hook_rpc;
+
+	if (!rpc || strcmp(id, "spin_lock") || mock_is_locked(&rpc->bucket->lock))
+		return;
+	hook_rpc = NULL;
+	homa_rpc_lock(rpc);
+	homa_xmit_data(rpc);
+	homa_rpc_unlock(rpc);
+}
+TEST_F(homa_outgoing, homa_xmit_data__another_sender_finishes)
+{
+	struct homa_rpc *crpc, *srpc;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 4000, 1000);
+	srpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->client_port,
+			       self->server_id, 1000, 4000);
+	unit_hook_register(finish_xmit_hook);
+	homa_rpc_lock(crpc);
+	hook_rpc = crpc;
+	homa_xmit_data(crpc);
+	homa_rpc_unlock(crpc);
+	EXPECT_EQ(NULL, hook_rpc);
+	EXPECT_EQ(4000, homa_metrics_per_cpu()->client_request_bytes_done);
+	EXPECT_EQ(1, homa_metrics_per_cpu()->client_requests_done);
+
+	homa_rpc_lock(srpc);
+	hook_rpc = srpc;
+	homa_xmit_data(srpc);
+	homa_rpc_unlock(srpc);
+	EXPECT_EQ(NULL, hook_rpc);
+	EXPECT_EQ(4000, homa_metrics_per_cpu()->server_response_bytes_done);
+	EXPECT_EQ(1, homa_metrics_per_cpu()->server_responses_done);
+}
 TEST_F(homa_outgoing, homa_xmit_data__metrics_for_client_rpc)
 {
 	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,

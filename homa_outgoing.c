@@ -751,17 +751,16 @@ void homa_xmit_data(struct homa_rpc *rpc)
 #endif /* See strip.py */
 		homa_tx_skb_send(rpc, xmit_offset, &end);
 #ifndef __STRIP__ /* See strip.py */
+		/* Other senders can advance next_xmit_offset while unlocked. */
 		if (homa_is_client(rpc->id)) {
 			INC_METRIC(client_request_bytes_done, end - xmit_offset);
 			INC_METRIC(client_requests_done,
-				   rpc->msgout.next_xmit_offset ==
-				   rpc->msgout.length);
+				   end == rpc->msgout.length);
 		} else {
 			INC_METRIC(server_response_bytes_done,
 				   end - xmit_offset);
 			INC_METRIC(server_responses_done,
-				   rpc->msgout.next_xmit_offset ==
-				   rpc->msgout.length);
+				   end == rpc->msgout.length);
 		}
 #endif /* See strip.py */
 	}
