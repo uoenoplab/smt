@@ -80,7 +80,7 @@ smt-apps/unloaded/simple_client --proto smt -a <server> -p 2000 -l 1500 -n 1000 
 
 | path | contents |
 |---|---|
-| `homa_*` | upstream Homa, with the changes in [What SMT changes in Homa's files](#what-smt-changes-in-homas-files). It also has fixes that are not part of SMT: GRO merges only the packets that are addressed to this host; the receiver takes GSO packets that a virtual device did not segment; the timer frees dead RPCs when an RPC or a sender waits for memory |
+| `homa_*` | upstream Homa, with the changes in [What SMT changes in Homa's files](#what-smt-changes-in-homas-files). It also has fixes that are not part of SMT: GRO merges only the packets that are addressed to this host; the receiver takes GSO packets that a virtual device did not segment; the timer frees dead RPCs when an RPC or a sender waits for memory; each outgoing message is counted once |
 | `smt_outgoing.c`, `smt_incoming.c` | the record layer: lay out and seal the records of a message, authenticate and decrypt them, replay guard |
 | `smt_utils.c`, `smt_sw.c` | the keys of each peer, and the AES-GCM requests to the crypto API of the kernel |
 | `smt_plumbing.c`, `smt_*.h` | the calls from Homa into SMT, and the shared definitions |
