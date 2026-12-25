@@ -137,7 +137,7 @@ from the directory that they run in.
 | `CONFIG_SMT_TX_PIPELINE` | on | sends each record when it is sealed, not after the copy of the whole message | 64 KB, one RPC: RTT −21 % |
 | `CONFIG_SMT_RX_ALIGN` | on | lays out received ciphertext so that AES-GCM steps from packet to packet on 16-byte boundaries | RX AES-GCM cycles −20–25 %. Throughput +0–3 % |
 | `ENABLE_TIME_TRACE=0` | on | leaves out the timetrace records of Homa (about 380 ns for each RPC) | 1 KB: +2–10 % |
-| `CONFIG_SMT_RX_ZC` | off | decrypts records of 4 KB or more directly into the buffers of the user | none: the pinning of pages costs as much as the copy |
+| `CONFIG_SMT_RX_ZC` | off | decrypts records of 4 KB or more directly into the buffers of the user | with `CONFIG_SMT_NO_SEG_HDR`, 64 KB, one RPC: RTT −2 to −7 µs (xl170 and R430, 25 Gb/s). 4 KB and less: none. Google mix, 64 RPCs in flight: none |
 | `CONFIG_SMT_NO_SEG_HDR` | off | leaves out the 4-byte `homa_seg_hdr` of each segment in a record, which changes the wire format | none |
 | `CONFIG_SMT_NO_REPLAY_GUARD` | off | measurement only: no replay guard | none |
 | `CONFIG_SMT_NOCRYPTO` | off | tests only: frames the records but does not encrypt them | |
@@ -146,6 +146,15 @@ The Makefile turns on the first three with `SMT_FEATURES`.
 `make SMT_FEATURES=` builds without them.
 `make SMT_CFLAGS=-DCONFIG_SMT_RX_ZC` adds a switch.
 `make debug` adds the log messages of SMT.
+
+With `CONFIG_SMT_RX_ZC`, SMT decrypts records of 4 KB or more straight into
+the buffers of the user. Each 64 KB bpage of the buffer region is pinned
+when it first receives such a record, and stays pinned until the socket
+closes. So up to the whole region stays pinned. This memory does not count
+against `RLIMIT_MEMLOCK`. Only the process that received first can receive
+into the region this way. In another process, for example a child after
+`fork`, the records fall back to the copy. Do not remap the region after
+you register it.
 
 ## Evaluation
 
