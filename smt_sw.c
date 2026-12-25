@@ -339,9 +339,9 @@ static void smt_sw_rx_swap(struct sk_buff **skbs, int n, const u8 *moved)
 }
 #endif
 
-#ifdef CONFIG_SMT_RX_ZC
-/* Smallest record decrypted straight into the user's buffers; for smaller
- * ones the copy costs less.
+/* With CONFIG_SMT_RX_ZC, the smallest record from a NIC decrypted straight
+ * into the user's buffers; for smaller ones the copy cost less (measured
+ * when each record pinned its pages).
  */
 #define SMT_RX_ZC_MIN 4096
 
@@ -464,12 +464,12 @@ static int smt_sw_rx_zc_tls13(struct homa_rpc *rpc,
 	}
 	return 0;
 }
-#endif /* CONFIG_SMT_RX_ZC */
 
 /**
- * smt_sw_decrypt() - Decrypt an assembled record, in place or, with
- * CONFIG_SMT_RX_ZC and a large enough record, straight into the user's
- * buffers.
+ * smt_sw_decrypt() - Decrypt an assembled record, in place or straight into
+ * the user's buffers: always for frags lent by a sender on this host
+ * (SKBFL_SHARED_FRAG, see smt_tx_skb_hdr), and with CONFIG_SMT_RX_ZC for a
+ * large enough record.
  * @rpc:        SMT RPC.
  * @skbs:       Array of skbs that together form exactly one TLS record, in
  *              order. The first skb must be the record's first segment and
@@ -500,6 +500,7 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 	u8 moved[SMT_MAX_RECORD_SEGS] = {};
 #endif
 	struct scatterlist *dst;
+	bool lent = false;
 
 	*delivered = false;
 
@@ -514,8 +515,10 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 	{
 		int max_nsg = 0;
 
-		for (i = 0; i < n; i++)
+		for (i = 0; i < n; i++) {
 			max_nsg += skb_shinfo(skbs[i])->nr_frags + 1;
+			lent |= skb_has_shared_frag(skbs[i]);
+		}
 		if (max_nsg < 1)
 			max_nsg = 1;
 		if (max_nsg > SMT_MAX_CRYPT_SG)
@@ -610,12 +613,19 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 	       TLS_CIPHER_AES_GCM_128_REC_SEQ_SIZE, r->rec_seq);
 
 	dst = sg;
-#ifdef CONFIG_SMT_RX_ZC
-	if (rec_len >= SMT_RX_ZC_MIN &&
-	    !smt_sw_rx_zc_sg(rpc, crypto, rec_offset, rec_len,
-			     crypt_len - TLS_CIPHER_AES_GCM_128_TAG_SIZE))
-		dst = crypto->zc_sg;
-#endif
+	if (unlikely(lent) ||
+	    (IS_ENABLED(CONFIG_SMT_RX_ZC) && rec_len >= SMT_RX_ZC_MIN)) {
+		ret = smt_sw_rx_zc_sg(rpc, crypto, rec_offset, rec_len,
+				      crypt_len - TLS_CIPHER_AES_GCM_128_TAG_SIZE);
+		if (!ret) {
+			dst = crypto->zc_sg;
+		} else if (lent) {
+			/* Decrypting in place would write the sender's
+			 * frags.
+			 */
+			goto out;
+		}
+	}
 #ifdef CONFIG_SMT_RX_ALIGN
 	smt_sw_rx_swap(skbs, n, moved);
 #endif
@@ -634,13 +644,11 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 	 * application data (SMT never pads).
 	 */
 	if (smt_rpc_tls13(rpc)) {
-		if (dst == sg)
-			ret = likely(type == 0x17) ? 0 : -EBADMSG;
-#ifdef CONFIG_SMT_RX_ZC
-		else
+		if (dst != sg)
 			ret = smt_sw_rx_zc_tls13(rpc, crypto,
 						 rec_offset + rec_len);
-#endif
+		else if (unlikely(type != 0x17))
+			ret = -EBADMSG;
 		if (unlikely(ret))
 			goto out;
 	}

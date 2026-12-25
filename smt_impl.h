@@ -87,7 +87,6 @@ enum {
 #define SMT_SEG_DATA(msd) \
 	((int)(msd) + (int)sizeof(struct homa_seg_hdr) - SMT_SEG_HDR)
 
-#ifdef CONFIG_SMT_RX_ZC
 /* User pages a zero-copy RX record may span, at most. */
 #define SMT_RX_ZC_MAX_PAGES (DIV_ROUND_UP(TLS_MAX_PAYLOAD_SIZE, PAGE_SIZE) + 4)
 
@@ -96,7 +95,6 @@ enum {
  * a bpage ends), TLS 1.3's content type.
  */
 #define SMT_RX_ZC_NENTS(segs) (2 + 2 * (segs) + 2 * SMT_RX_ZC_MAX_PAGES)
-#endif
 
 #ifndef CONFIG_SMT_NO_REPLAY_GUARD
 /* Message numbers (RPC id >> 1) a server remembers per peer. A peer's ids
@@ -162,7 +160,6 @@ struct smt_sw_crypto {
 	/* AAD for one TX record; the sg list can't point at the stack. */
 	u8 aad[SMT_RECORD_PRE_MAX];
 	struct scatterlist crypt_sg[SMT_MAX_CRYPT_SG];
-#ifdef CONFIG_SMT_RX_ZC
 	/* Where smt_sw_decrypt writes a record that goes straight into the
 	 * user's buffers (smt_sw_rx_zc_sg): data to the pinned bpages,
 	 * TLS 1.3's last block (zc_tail_len bytes of data, then the content
@@ -173,7 +170,6 @@ struct smt_sw_crypto {
 	u8 zc_junk[SMT_RECORD_PRE_MAX];
 	u8 zc_tail[AES_BLOCK_SIZE];
 	int zc_tail_len;
-#endif
 	struct list_head list;
 };
 
