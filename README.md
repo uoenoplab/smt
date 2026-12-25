@@ -217,6 +217,7 @@ each GSO packet (smt-ng-split 92c3f11d). 12 threads, 10 s cells, means of
 | `homa_rpc.c`, `homa_rpc.h` | each RPC finds the keys of its peer and holds them until it is reaped |
 | `homa_outgoing.c` | lays out and seals messages as records, whole records in each packet |
 | `homa_incoming.c` | queues packets by record. At the end of a batch, an RPC goes to the user only when its next record is whole. Decrypts each record on its way to the user (`homa_copy_to_user`) |
+| `homa_pool.c`, `homa_pool.h` | `homa_pool_pin` pins the pages of a bpage once, until the socket closes |
 | `homa_offload.c` | GRO bypass for single-packet SMT messages |
 | `homa_qdisc.c` | a deferred SMT packet takes its offset and end from `smt_tx_skb_offset` and `smt_tx_skb_end`, because its `homa_seg_hdr`s are in the ciphertext |
 | `homa_plumbing.c` | the `SOL_TLS` setsockopt, the sysctls `smt_sw_pool_init`, `smt_key_idle_secs`, `debug_only_smt_fixed_key` and `smt_record_segs`, load and unload. No TCP hijacking |

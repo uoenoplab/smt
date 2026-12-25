@@ -501,6 +501,57 @@ TEST_F(homa_pool, homa_pool_get_buffer__bad_offset)
 	EXPECT_EQ(0, available);
 }
 
+TEST_F(homa_pool, homa_pool_pin__once_until_pool_freed)
+{
+	struct homa_pool *pool = self->hsk.buffer_pool;
+	struct page **pages;
+	struct homa_rpc *crpc;
+
+	/* bpages 0 and 1 hold the message; its tail is in bpage 2, the
+	 * core's private bpage.
+	 */
+	crpc = unit_client_rpc(&self->hsk, UNIT_RCVD_ONE_PKT, &self->client_ip,
+			&self->server_ip, 4000, 98, 1000, 150000);
+	ASSERT_NE(NULL, crpc);
+
+	pages = homa_pool_pin(pool, 0);
+	ASSERT_FALSE(IS_ERR(pages));
+	EXPECT_EQ((uintptr_t)pool->region, (uintptr_t)pages[0]);
+	EXPECT_EQ((uintptr_t)pool->region + PAGE_SIZE, (uintptr_t)pages[1]);
+	EXPECT_EQ(HOMA_BPAGE_PAGES, mock_pinned_pages);
+	EXPECT_EQ(pages, homa_pool_pin(pool, 0));
+	EXPECT_EQ(HOMA_BPAGE_PAGES, mock_pinned_pages);
+	ASSERT_FALSE(IS_ERR(homa_pool_pin(pool, 2)));
+	EXPECT_EQ(2 * HOMA_BPAGE_PAGES, mock_pinned_pages);
+
+	/* Freeing the message leaves its bpages pinned. */
+	homa_pool_free_bufs(pool, crpc->msgin.num_bpages,
+			    crpc->msgin.bpage_offsets);
+	crpc->msgin.num_bpages = 0;
+	EXPECT_EQ(0, atomic_read(&pool->refs[0]));
+	EXPECT_EQ(pages, homa_pool_pin(pool, 0));
+	EXPECT_EQ(2 * HOMA_BPAGE_PAGES, mock_pinned_pages);
+}
+TEST_F(homa_pool, homa_pool_pin__other_process)
+{
+	struct homa_pool *pool = self->hsk.buffer_pool;
+
+	ASSERT_FALSE(IS_ERR(homa_pool_pin(pool, 0)));
+	current->mm = NULL;
+	EXPECT_EQ(-EXDEV, PTR_ERR(homa_pool_pin(pool, 0)));
+}
+TEST_F(homa_pool, homa_pool_pin__error)
+{
+	struct homa_pool *pool = self->hsk.buffer_pool;
+
+	mock_pin_errors = 1;
+	EXPECT_EQ(-EFAULT, PTR_ERR(homa_pool_pin(pool, 0)));
+	EXPECT_EQ(NULL, pool->pins[0]);
+	EXPECT_EQ(0, mock_pinned_pages);
+	EXPECT_FALSE(IS_ERR(homa_pool_pin(pool, 0)));
+	EXPECT_EQ(HOMA_BPAGE_PAGES, mock_pinned_pages);
+}
+
 TEST_F(homa_pool, homa_pool_free_bufs__basics)
 {
 	struct homa_pool *pool = self->hsk.buffer_pool;
