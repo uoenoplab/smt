@@ -341,21 +341,22 @@ static void smt_sw_rx_swap(struct sk_buff **skbs, int n, const u8 *moved)
 
 #ifdef CONFIG_SMT_RX_ZC
 /* Smallest record decrypted straight into the user's buffers; for smaller
- * ones pinning the pages costs more than the copy it saves.
+ * ones the copy costs less.
  */
 #define SMT_RX_ZC_MIN 4096
 
 /**
  * smt_sw_rx_zc_sg() - Build crypto->zc_sg, the destination for decrypting
  * a record straight into @rpc's buffers: the plaintext's data parts go to
- * their place in the bpages, pinned into crypto->zc_pages, and its seg_hdrs
- * and TLS 1.3 content type, like the AAD, to scratch.
+ * their place in the bpages (pinned by homa_pool_pin), its seg_hdrs, like
+ * the AAD, to scratch, and with TLS 1.3 its last block, which ends with the
+ * content type, to crypto->zc_tail (see smt_sw_rx_zc_tls13).
  * @rpc:         RPC receiving the record.
  * @crypto:      Pool entry decrypting it.
  * @rec_offset:  Message offset of the record's data.
  * @rec_len:     Bytes of data in the record.
  * @out_len:     Bytes of plaintext the record decrypts to.
- * Return:       Number of pages pinned, or a negative errno with none.
+ * Return:       Zero, or a negative errno.
  */
 static int smt_sw_rx_zc_sg(struct homa_rpc *rpc, struct smt_sw_crypto *crypto,
 			   int rec_offset, int rec_len, int out_len)
@@ -363,78 +364,105 @@ static int smt_sw_rx_zc_sg(struct homa_rpc *rpc, struct smt_sw_crypto *crypto,
 	int msd = SMT_RPC(rpc)->smt_max_pkt_data, pre = SMT_RPC(rpc)->rec_pre;
 	int segs = DIV_ROUND_UP(rec_len + pre, SMT_SEG_DATA(msd));
 	int nents = min_t(int, SMT_RX_ZC_NENTS(segs), SMT_MAX_CRYPT_SG);
-	int offset = rec_offset, end = rec_offset + rec_len;
+	/* Data in TLS 1.3's last block, which goes to zc_tail whole: split
+	 * between the bpages and zc_tail it would split an AES block. (With
+	 * seg_hdrs, that block may hold one; their entries split blocks
+	 * anyway.)
+	 */
+	int tail = !SMT_SEG_HDR && smt_rpc_tls13(rpc) ?
+		   rec_len % AES_BLOCK_SIZE : 0;
+	int offset = rec_offset, end = rec_offset + rec_len - tail;
+	struct homa_pool *pool = rpc->hsk->buffer_pool;
 	struct scatterlist *sg = crypto->zc_sg;
-	int npages = 0, nsg = 0, span_end = rec_offset, pg = 0;
-	unsigned long addr = 0;
-	int seg, rc;
+	int nsg = 0, span_end = rec_offset;
+	struct page **pages = NULL;
+	unsigned long pos = 0;
+	int seg;
 
 	/* The record must decrypt to the layout smt_tx_fill gives it. */
-	if (segs * SMT_SEG_HDR + rec_len +
-	    smt_rpc_tls13(rpc) != out_len || end > rpc->msgin.length)
+	if (segs * SMT_SEG_HDR + rec_len + smt_rpc_tls13(rpc) != out_len ||
+	    rec_offset + rec_len > rpc->msgin.length)
 		return -EINVAL;
 
 	sg_init_table(sg, nents);
 	sg_set_buf(&sg[nsg++], crypto->zc_junk, pre);
 	for (seg = 0; seg < segs; seg++) {
-		int chunk = min(end - offset,
-				SMT_SEG_DATA(msd) - (seg ? 0 : pre));
+		int chunk = end - offset;
 
-		if (SMT_SEG_HDR)
+		/* Without seg_hdrs the data is one run, split only at page
+		 * boundaries: an entry per segment would split AES blocks.
+		 */
+		if (SMT_SEG_HDR) {
+			chunk = min(chunk, SMT_SEG_DATA(msd) - (seg ? 0 : pre));
 			sg_set_buf(&sg[nsg++], crypto->zc_junk, SMT_SEG_HDR);
+		}
 		while (chunk > 0) {
 			int len;
 
-			/* Pin the bpage span at offset (addr's page is pg). */
+			/* The bpage span at offset; pos is its place in
+			 * the pool, and *pages the page holding pos.
+			 */
 			if (offset == span_end) {
-				int avail, nr;
+				char __user *addr;
+				int avail;
 
-				addr = (unsigned long)homa_pool_get_buffer(rpc,
-						offset, &avail);
-				avail = min(avail, end - offset);
-				nr = DIV_ROUND_UP((addr & ~PAGE_MASK) + avail,
-						  PAGE_SIZE);
-				if (npages + nr > SMT_RX_ZC_MAX_PAGES) {
-					rc = -E2BIG;
-					goto err;
-				}
-				rc = pin_user_pages_fast(addr & PAGE_MASK, nr,
-							 FOLL_WRITE,
-							 crypto->zc_pages + npages);
-				if (rc != nr) {
-					if (rc > 0)
-						unpin_user_pages(crypto->zc_pages +
-								 npages, rc);
-					rc = -EFAULT;
-					goto err;
-				}
-				pg = npages;
-				npages += nr;
-				span_end = offset + avail;
+				addr = homa_pool_get_buffer(rpc, offset, &avail);
+				pos = addr - pool->region;
+				pages = homa_pool_pin(pool,
+						      pos >> HOMA_BPAGE_SHIFT);
+				if (IS_ERR(pages))
+					return PTR_ERR(pages);
+				pages += (pos & (HOMA_BPAGE_SIZE - 1)) >>
+					 PAGE_SHIFT;
+				span_end = offset + min(avail, end - offset);
 			}
-			if (unlikely(nsg >= nents - 1)) {
-				rc = -E2BIG;
-				goto err;
-			}
+			if (unlikely(nsg >= nents - 1))
+				return -E2BIG;
 			len = min3(chunk, span_end - offset,
-				   (int)(PAGE_SIZE - (addr & ~PAGE_MASK)));
-			sg_set_page(&sg[nsg++], crypto->zc_pages[pg], len,
-				    addr & ~PAGE_MASK);
-			addr += len;
+				   (int)(PAGE_SIZE - (pos & ~PAGE_MASK)));
+			sg_set_page(&sg[nsg++], *pages, len, pos & ~PAGE_MASK);
+			pos += len;
 			offset += len;
 			chunk -= len;
-			if (!(addr & ~PAGE_MASK))
-				pg++;
+			if (!(pos & ~PAGE_MASK))
+				pages++;
 		}
 	}
-	if (smt_rpc_tls13(rpc))
-		sg_set_buf(&sg[nsg++], &crypto->zc_type, 1);
+	if (smt_rpc_tls13(rpc)) {
+		crypto->zc_tail_len = tail;
+		sg_set_buf(&sg[nsg++], crypto->zc_tail, tail + 1);
+	}
 	sg_mark_end(&sg[nsg - 1]);
-	return npages;
+	return 0;
+}
 
-err:
-	unpin_user_pages(crypto->zc_pages, npages);
-	return rc;
+/**
+ * smt_sw_rx_zc_tls13() - Finish a TLS 1.3 record decrypted into zc_sg: check
+ * its content type, which must be application data (SMT never pads), and
+ * copy the data before it in crypto->zc_tail to the message.
+ * @rpc:      RPC receiving the record.
+ * @crypto:   Pool entry that decrypted it.
+ * @rec_end:  Message offset just past the record's data.
+ * Return:    Zero, or a negative errno.
+ */
+static int smt_sw_rx_zc_tls13(struct homa_rpc *rpc,
+			      struct smt_sw_crypto *crypto, int rec_end)
+{
+	int tail = crypto->zc_tail_len, done = 0;
+
+	if (unlikely(crypto->zc_tail[tail] != 0x17))
+		return -EBADMSG;
+	while (done < tail) {
+		char __user *addr;
+		int avail;
+
+		addr = homa_pool_get_buffer(rpc, rec_end - tail + done, &avail);
+		avail = min(avail, tail - done);
+		if (copy_to_user(addr, crypto->zc_tail + done, avail))
+			return -EFAULT;
+		done += avail;
+	}
+	return 0;
 }
 #endif /* CONFIG_SMT_RX_ZC */
 
@@ -472,9 +500,6 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 	u8 moved[SMT_MAX_RECORD_SEGS] = {};
 #endif
 	struct scatterlist *dst;
-#ifdef CONFIG_SMT_RX_ZC
-	int zc_pages = -1;
-#endif
 
 	*delivered = false;
 
@@ -586,13 +611,10 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 
 	dst = sg;
 #ifdef CONFIG_SMT_RX_ZC
-	if (rec_len >= SMT_RX_ZC_MIN) {
-		zc_pages = smt_sw_rx_zc_sg(rpc, crypto, rec_offset, rec_len,
-					   crypt_len -
-					   TLS_CIPHER_AES_GCM_128_TAG_SIZE);
-		if (zc_pages >= 0)
-			dst = crypto->zc_sg;
-	}
+	if (rec_len >= SMT_RX_ZC_MIN &&
+	    !smt_sw_rx_zc_sg(rpc, crypto, rec_offset, rec_len,
+			     crypt_len - TLS_CIPHER_AES_GCM_128_TAG_SIZE))
+		dst = crypto->zc_sg;
 #endif
 #ifdef CONFIG_SMT_RX_ALIGN
 	smt_sw_rx_swap(skbs, n, moved);
@@ -605,10 +627,6 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 #ifdef CONFIG_SMT_RX_ALIGN
 	smt_sw_rx_swap(skbs, n, moved);
 #endif
-#ifdef CONFIG_SMT_RX_ZC
-	if (zc_pages >= 0)
-		unpin_user_pages_dirty_lock(crypto->zc_pages, zc_pages, true);
-#endif
 	if (unlikely(ret))
 		goto out;
 
@@ -616,14 +634,15 @@ int smt_sw_decrypt(struct homa_rpc *rpc, struct sk_buff **skbs, int n,
 	 * application data (SMT never pads).
 	 */
 	if (smt_rpc_tls13(rpc)) {
+		if (dst == sg)
+			ret = likely(type == 0x17) ? 0 : -EBADMSG;
 #ifdef CONFIG_SMT_RX_ZC
-		if (dst != sg)
-			type = crypto->zc_type;
+		else
+			ret = smt_sw_rx_zc_tls13(rpc, crypto,
+						 rec_offset + rec_len);
 #endif
-		if (unlikely(type != 0x17)) {
-			ret = -EBADMSG;
+		if (unlikely(ret))
 			goto out;
-		}
 	}
 
 	smt_bigint_increment(r->rec_seq, sizeof(r->rec_seq));
