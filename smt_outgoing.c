@@ -286,6 +286,13 @@ void smt_tx_skb_hdr(struct homa_rpc *rpc, struct sk_buff *skb, u32 offset)
 	h->pad[1] = (offset >> 8) & 0xff;
 	h->pad[2] = offset & 0xff;
 	h->common.sequence = htonl(offset);
+
+	/* The frags are rpc->msgout.frags, which hold the ciphertext for
+	 * retransmission: a receiver on this host must not decrypt them in
+	 * place (see smt_sw_decrypt). skb_clone and pskb_expand_head keep
+	 * the flag; pskb_copy does not.
+	 */
+	skb_shinfo(skb)->flags |= SKBFL_SHARED_FRAG;
 }
 
 /**

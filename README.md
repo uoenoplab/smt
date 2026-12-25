@@ -147,14 +147,16 @@ The Makefile turns on the first three with `SMT_FEATURES`.
 `make SMT_CFLAGS=-DCONFIG_SMT_RX_ZC` adds a switch.
 `make debug` adds the log messages of SMT.
 
-With `CONFIG_SMT_RX_ZC`, SMT decrypts records of 4 KB or more straight into
-the buffers of the user. Each 64 KB bpage of the buffer region is pinned
-when it first receives such a record, and stays pinned until the socket
-closes. So up to the whole region stays pinned. This memory does not count
-against `RLIMIT_MEMLOCK`. Only the process that received first can receive
-into the region this way. In another process, for example a child after
-`fork`, the records fall back to the copy. Do not remap the region after
-you register it.
+SMT decrypts records straight into the buffers of the user in two cases:
+records from a sender on the same host (always, because their pages belong
+to the sender), and with `CONFIG_SMT_RX_ZC` records of 4 KB or more. Each
+64 KB bpage of the buffer region is pinned when it first receives such a
+record, and stays pinned until the socket closes. So up to the whole region
+stays pinned. This memory does not count against `RLIMIT_MEMLOCK`. Only the
+process that received first can receive into the region this way. In
+another process, for example a child after `fork`, the records of the
+second case fall back to the copy, and those of the first case fail with
+`EXDEV`. Do not remap the region after you register it.
 
 ## Evaluation
 
