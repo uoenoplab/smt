@@ -73,7 +73,9 @@ smt-apps/unloaded/simple_client --proto smt -a <server> -p 2000 -l 1500 -n 1000 
 - Replay guard: a server drops a request for an RPC that it authenticated
   before ([Security design](smt-design.md#security-design)).
 - Crypto: software AES-GCM through the crypto API of the kernel
-  (`gcm(aes)`).
+  (`gcm(aes)`). SMT clears the upper halves of the YMM registers before each
+  operation. Without this, the AES-GCM code for CPUs without VAES can stall
+  on Haswell and Broadwell.
 - [Build switches](#build-switches) turn the performance features on or off.
 
 ## Layout

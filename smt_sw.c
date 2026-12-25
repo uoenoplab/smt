@@ -12,6 +12,9 @@
 #include <linux/mm.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#ifdef CONFIG_X86_64
+#include <asm/fpu/api.h>
+#endif
 #include <linux/unaligned.h>
 #include <net/tls.h>
 
@@ -122,6 +125,23 @@ smt_sw_ctx_alloc(const union tls_crypto_context *info, int n)
 	return sw_ctx;
 }
 
+/* The kernel's AES-GCM for CPUs without VAES (aesni-avx) mixes VEX and legacy SSE
+ * instructions, and kernel_fpu_begin does not clear the upper halves of the YMM
+ * registers. A kernel thread can find them dirty from the last user task, and
+ * keeps them until it leaves the CPU. On Haswell and Broadwell each change
+ * between the two encodings then takes about 100 cycles.
+ */
+static void smt_sw_clean_ymm(void)
+{
+#ifdef CONFIG_X86_64
+	if (!boot_cpu_has(X86_FEATURE_AVX))
+		return;
+	kernel_fpu_begin();
+	asm volatile("vzeroupper");
+	kernel_fpu_end();
+#endif
+}
+
 /**
  * smt_sw_ctx_put() - Drop a reference to a pool, freeing it with the last.
  * @sw_ctx:  The pool; NULL is ignored.
@@ -198,6 +218,7 @@ static int smt_sw_do_crypt(struct smt_sw_crypto *crypto,
 	DECLARE_CRYPTO_WAIT(wait);
 	int ret;
 
+	smt_sw_clean_ymm();
 	/* tfm pinned by aead_request_alloc. */
 	aead_request_set_callback(req, CRYPTO_TFM_REQ_MAY_BACKLOG,
 				  crypto_req_done, &wait);
