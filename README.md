@@ -1,8 +1,12 @@
 # SMT-NG: Secure Message Transport on Homa
 
 > [!CAUTION]
-> We rebase this branch onto upstream Homa `main` often and force-push it.
-> Be prepared to get reset.
+> This branch stays on the last version of Homa that uses IP protocol 146.
+> Upstream Homa now sends its packets in UDP datagrams. SMT for that version
+> is on the [`test/smt-ng-udp`](https://github.com/uoenoplab/smt/tree/test/smt-ng-udp)
+> branch. The two branches do not interoperate.
+>
+> We can still rebase and force-push this branch. Be prepared to get reset.
 
 ![The client and the server set up keys in user space; then the client sends a message, SMT seals it as TLS records in Homa, and the server authenticates and decrypts it](smt-apps/figures/smt-wire.svg)
 
@@ -19,7 +23,8 @@
 This branch:
 
 - Upstream Homa ([PlatformLab/HomaModule](https://github.com/PlatformLab/HomaModule)
-  `main`, 7fd58a6e of 2026-12-24), with SMT in the same module, `homa.ko`.
+  `main`, 7fd58a6e of 2026-12-24, the last commit before Homa moved to UDP),
+  with SMT in the same module, `homa.ko`.
 - Software crypto only: the `gcm(aes)` of the kernel.
 - SMT-NG with NIC TLS offload is on the
   [`smt-ng-tls-offload`](https://github.com/uoenoplab/smt/tree/smt-ng-tls-offload)
@@ -73,7 +78,9 @@ smt-apps/unloaded/simple_client --proto smt -a <server> -p 2000 -l 1500 -n 1000 
 - Replay guard: a server drops a request for an RPC that it authenticated
   before ([Security design](smt-design.md#security-design)).
 - Crypto: software AES-GCM through the crypto API of the kernel
-  (`gcm(aes)`).
+  (`gcm(aes)`). SMT clears the upper halves of the YMM registers before each
+  operation. Without this, the AES-GCM code for CPUs without VAES can stall
+  on Haswell and Broadwell.
 - [Build switches](#build-switches) turn the performance features on or off.
 
 ## Layout
@@ -226,6 +233,7 @@ each GSO packet (smt-ng-split 92c3f11d). 12 threads, 10 s cells, means of
 | `homa_rpc.c`, `homa_rpc.h` | each RPC finds the keys of its peer and holds them until it is reaped |
 | `homa_outgoing.c` | lays out and seals messages as records, whole records in each packet |
 | `homa_incoming.c` | queues packets by record. At the end of a batch, an RPC goes to the user only when its next record is whole. Decrypts each record on its way to the user (`homa_copy_to_user`) |
+| `homa_pool.c`, `homa_pool.h` | `homa_pool_pin` pins the pages of a bpage once, until the socket closes |
 | `homa_offload.c` | GRO bypass for single-packet SMT messages |
 | `homa_qdisc.c` | a deferred SMT packet takes its offset and end from `smt_tx_skb_offset` and `smt_tx_skb_end`, because its `homa_seg_hdr`s are in the ciphertext |
 | `homa_plumbing.c` | the `SOL_TLS` setsockopt, the sysctls `smt_sw_pool_init`, `smt_key_idle_secs`, `debug_only_smt_fixed_key` and `smt_record_segs`, load and unload. No TCP hijacking |
