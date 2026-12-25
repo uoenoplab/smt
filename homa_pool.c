@@ -155,6 +155,19 @@ void homa_pool_free(struct homa_pool *pool)
 #endif /* __UNIT_TEST__ */
 
 	if (homa_pool_exists(pool)) {
+		if (pool->pins) {
+			u32 i;
+
+			for (i = 0; i < pool->num_bpages; i++) {
+				struct page **slot = pool->pins +
+					(size_t)i * HOMA_BPAGE_PAGES;
+
+				if (slot[0])
+					unpin_user_pages(slot,
+							 HOMA_BPAGE_PAGES);
+			}
+			kvfree(pool->pins);
+		}
 		kvfree(pool->free_stack);
 		kvfree(pool->refs);
 		free_percpu(pool->cores);
@@ -213,6 +226,83 @@ int homa_pool_get_pages(struct homa_rpc *rpc, int num_pages, u32 *pages)
 	}
 	homa_pool_unlock(pool);
 	return 0;
+}
+
+/**
+ * homa_pool_pin() - Return the pages of a bpage for the kernel to write,
+ * pinning them on first use. They stay pinned until the pool is freed, so
+ * each bpage is pinned once, and a bpage the application frees early is
+ * never unpinned under a writer. The application must not remap the
+ * pool's region, and the region must be memory that FOLL_LONGTERM can pin
+ * (anonymous or shmem). Must be called in a context that can sleep.
+ * @pool:   Pool containing the bpage.
+ * @bpage:  Index of a bpage in use by a message.
+ * Return:  The bpage's HOMA_BPAGE_PAGES pages, or an ERR_PTR.
+ */
+struct page **homa_pool_pin(struct homa_pool *pool, u32 bpage)
+{
+	struct page *pages[HOMA_BPAGE_PAGES];
+	struct page **pins, **slot;
+	bool pinned;
+	int i, rc;
+
+	/* Pairs with the release below: pin_mm is set. */
+	pins = smp_load_acquire(&pool->pins);
+	if (unlikely(!pins)) {
+		struct page **new;
+
+		new = kvcalloc((size_t)pool->num_bpages * HOMA_BPAGE_PAGES,
+			       sizeof(*new), GFP_KERNEL_ACCOUNT);
+		if (!new)
+			return ERR_PTR(-ENOMEM);
+		homa_pool_lock(pool);
+		if (!pool->pins) {
+			pool->pin_mm = current->mm;
+			/* Readers that see pins also see pin_mm. */
+			smp_store_release(&pool->pins, new);
+			new = NULL;
+		}
+		pins = pool->pins;
+		homa_pool_unlock(pool);
+		kvfree(new);
+	}
+	/* The pages belong to one process; another one sharing the socket
+	 * (after fork) has its own.
+	 */
+	if (unlikely(current->mm != pool->pin_mm))
+		return ERR_PTR(-EXDEV);
+
+	slot = pins + (size_t)bpage * HOMA_BPAGE_PAGES;
+	/* Pairs with the release below: the other entries are set. */
+	if (likely(smp_load_acquire(&slot[0])))
+		return slot;
+
+	rc = pin_user_pages_fast((unsigned long)pool->region +
+				 ((unsigned long)bpage << HOMA_BPAGE_SHIFT),
+				 HOMA_BPAGE_PAGES, FOLL_WRITE | FOLL_LONGTERM,
+				 pages);
+	if (rc != HOMA_BPAGE_PAGES) {
+		if (rc > 0)
+			unpin_user_pages(pages, rc);
+		return ERR_PTR(rc < 0 ? rc : -EFAULT);
+	}
+	/* The kernel writes these pages while they stay pinned, and
+	 * homa_pool_free can't take the page lock, so dirty them now.
+	 */
+	for (i = 0; i < HOMA_BPAGE_PAGES; i++)
+		set_page_dirty_lock(pages[i]);
+
+	homa_pool_lock(pool);
+	pinned = slot[0];
+	if (!pinned) {
+		memcpy(slot + 1, pages + 1, sizeof(pages) - sizeof(*pages));
+		/* Readers that see the first entry see all of them. */
+		smp_store_release(&slot[0], pages[0]);
+	}
+	homa_pool_unlock(pool);
+	if (pinned)
+		unpin_user_pages(pages, HOMA_BPAGE_PAGES);
+	return slot;
 }
 
 /**
