@@ -1,8 +1,12 @@
 # SMT-NG: Secure Message Transport on Homa
 
 > [!CAUTION]
-> We rebase this branch onto upstream Homa `main` often and force-push it.
-> Be prepared to get reset.
+> This branch stays on the last version of Homa that uses IP protocol 146.
+> Upstream Homa now sends its packets in UDP datagrams. SMT for that version
+> is on the [`test/smt-ng-udp`](https://github.com/uoenoplab/smt/tree/test/smt-ng-udp)
+> branch. The two branches do not interoperate.
+>
+> We can still rebase and force-push this branch. Be prepared to get reset.
 
 ![The client and the server set up keys in user space; then the client sends a message, SMT seals it as TLS records in Homa, and the server authenticates and decrypts it](smt-apps/figures/smt-wire.svg)
 
@@ -19,7 +23,8 @@
 This branch:
 
 - Upstream Homa ([PlatformLab/HomaModule](https://github.com/PlatformLab/HomaModule)
-  `main`, 7fd58a6e of 2026-12-24), with SMT in the same module, `homa.ko`.
+  `main`, 7fd58a6e of 2026-12-24, the last commit before Homa moved to UDP),
+  with SMT in the same module, `homa.ko`.
 - Software crypto only: the `gcm(aes)` of the kernel.
 - SMT-NG with NIC TLS offload is on the
   [`smt-ng-tls-offload`](https://github.com/uoenoplab/smt/tree/smt-ng-tls-offload)
