@@ -10,6 +10,9 @@
 
 #include "homa_rpc.h"
 
+/* Hardware pages in a bpage. */
+#define HOMA_BPAGE_PAGES (HOMA_BPAGE_SIZE >> PAGE_SHIFT)
+
 /**
  * struct homa_pool_core - Holds core-specific data for a homa_pool: a
  * private bpage out of which that core allocates space for the partial
@@ -110,6 +113,21 @@ struct homa_pool {
 
 	/** @cores: core-specific info; dynamically allocated. */
 	struct homa_pool_core __percpu *cores;
+
+	/**
+	 * @pins: NULL until homa_pool_pin first runs, then HOMA_BPAGE_PAGES
+	 * entries per bpage: the pages of a pinned bpage, or NULLs. A bpage's
+	 * entries are set once, with @lock held and the first one last;
+	 * readers need no lock. The pages stay pinned until homa_pool_free.
+	 */
+	struct page **pins;
+
+	/**
+	 * @pin_mm: The address space whose pages @pins holds, set with
+	 * @pins. Only compared: the pool may be freed in atomic context,
+	 * where it couldn't be dropped.
+	 */
+	struct mm_struct *pin_mm;
 };
 
 struct   homa_pool *homa_pool_alloc(struct homa_sock *hsk);
@@ -121,6 +139,7 @@ void     homa_pool_free(struct homa_pool *pool);
 void __user *homa_pool_get_buffer(struct homa_rpc *rpc, int offset,
 				  int *available);
 int      homa_pool_get_pages(struct homa_rpc *rpc, int num_pages, u32 *pages);
+struct page **homa_pool_pin(struct homa_pool *pool, u32 bpage);
 void     homa_pool_get_rcvbuf(struct homa_pool *pool,
 			      struct homa_rcvbuf_args *args);
 int      homa_pool_free_bufs(struct homa_pool *pool, int num_buffers,

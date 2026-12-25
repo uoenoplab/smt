@@ -37,6 +37,10 @@ extern void      *memcpy(void *dest, const void *src, size_t n);
  * call after that, and so on.
  */
 int mock_alloc_page_errors;
+int mock_pin_errors;
+
+/* Pages that pin_user_pages_fast pinned and unpin_user_pages didn't unpin. */
+int mock_pinned_pages;
 int mock_alloc_skb_errors;
 int mock_cmpxchg_errors;
 int mock_copy_data_errors;
@@ -339,7 +343,10 @@ struct net_device mock_devices[MOCK_MAX_NETS];
 struct nsproxy mock_nsproxy = {.net_ns = &mock_nets[0]};
 
 /* Used as current task during tests. Also returned by kthread_run. */
-struct task_struct mock_task = {.nsproxy = &mock_nsproxy};
+/* The address space of mock_task. */
+static struct mm_struct mock_mm;
+
+struct task_struct mock_task = {.nsproxy = &mock_nsproxy, .mm = &mock_mm};
 
 /* Nonzero means don't generate a unit test failure when freeing peers
  * if the reference count isn't zero (log a message instead).
@@ -2022,6 +2029,29 @@ int woken_wake_function(struct wait_queue_entry *wq_entry, unsigned int mode,
 	return 0;
 }
 
+int pin_user_pages_fast(unsigned long start, int nr_pages,
+			unsigned int gup_flags, struct page **pages)
+{
+	int i;
+
+	if (mock_check_error(&mock_pin_errors))
+		return -EFAULT;
+	for (i = 0; i < nr_pages; i++)
+		pages[i] = (struct page *)(start + i * PAGE_SIZE);
+	mock_pinned_pages += nr_pages;
+	return nr_pages;
+}
+
+void unpin_user_pages(struct page **pages, unsigned long npages)
+{
+	mock_pinned_pages -= npages;
+}
+
+int set_page_dirty_lock(struct page *page)
+{
+	return 1;
+}
+
 /**
  * mock_alloc_pages() - Called instead of alloc_pages when Homa is compiled
  * for unit testing.
@@ -3067,6 +3097,7 @@ void mock_teardown(void)
 	cpu_number = 1;
 	current_task = &mock_task;
 	mock_alloc_page_errors = 0;
+	mock_pin_errors = 0;
 	mock_alloc_skb_errors = 0;
 	mock_cmpxchg_errors = 0;
 	mock_copy_data_errors = 0;
@@ -3119,6 +3150,7 @@ void mock_teardown(void)
 	mock_nsproxy.net_ns = &mock_nets[0];
 	memset(&mock_task, 0, sizeof(mock_task));
 	mock_task.nsproxy = &mock_nsproxy;
+	mock_task.mm = &mock_mm;
 	mock_prepare_to_wait_status = -ERESTARTSYS;
 	mock_signal_pending = 0;
 	mock_xmit_log_verbose = 0;
@@ -3198,6 +3230,9 @@ void mock_teardown(void)
 	count = unit_hash_size(pages_in_use);
 	if (count > 0)
 		FAIL(" %u pages still allocated after test", count);
+	if (mock_pinned_pages != 0)
+		FAIL(" %d pages still pinned after test", mock_pinned_pages);
+	mock_pinned_pages = 0;
 	unit_hash_free(pages_in_use);
 	pages_in_use = NULL;
 

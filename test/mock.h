@@ -196,6 +196,8 @@ struct homa_socktab;
 
 /* Variables and functions for mocking that are exported to test code. */
 extern int         mock_alloc_page_errors;
+extern int         mock_pin_errors;
+extern int         mock_pinned_pages;
 extern int         mock_alloc_skb_errors;
 extern int         mock_bpage_size;
 extern int         mock_bpage_shift;
