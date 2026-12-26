@@ -62,6 +62,7 @@
 
 #include "homa_impl.h"
 #include "homa_peer.h"
+#include "homa_pool.h"
 #include "homa_rpc.h"
 #include "homa_tx_pool.h"
 #ifndef __STRIP__ /* See strip.py */
@@ -261,11 +262,15 @@ void homa_timer(struct homa *homa)
 	/* Scan all existing RPCs in all sockets. */
 	for (hsk = homa_socktab_start_scan(homa->socktab, &scan);
 			hsk; hsk = homa_socktab_next(&scan)) {
-		while (hsk->dead_frags > homa->dead_frags_limit) {
+		while (hsk->dead_frags > homa->dead_frags_limit ||
+		       (hsk->dead_frags > 0 &&
+			(test_bit(HOMA_SOCK_NOSPACE, &hsk->flags) ||
+			 !list_empty(&hsk->buffer_pool->waiting_for_bufs)))) {
 			/* If we get here, it means that Homa isn't keeping
 			 * up with RPC reaping, so we'll help out.  See
 			 * "RPC Reaping Strategy" in homa_rpc_reap code for
-			 * details.
+			 * details.  Also reap here when something waits for
+			 * memory and no thread is receiving messages.
 			 */
 #ifndef __STRIP__ /* See strip.py */
 			u64 rpc_start = homa_clock();

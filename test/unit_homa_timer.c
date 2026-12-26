@@ -429,6 +429,61 @@ TEST_F(homa_timer, homa_timer__reap_dead_rpcs)
 	homa_timer(&self->homa);
 	EXPECT_EQ(0, self->hsk.dead_frags);
 }
+TEST_F(homa_timer, homa_timer__reap_for_rpc_waiting_for_buffers)
+{
+	struct homa_pool *pool = self->hsk.buffer_pool;
+	struct homa_rpc *dead, *waiting;
+
+	/* A dead server RPC has the buffers, and few frags. */
+	dead = unit_server_rpc(&self->hsk, UNIT_RCVD_ONE_PKT, self->client_ip,
+			       self->server_ip, self->client_port,
+			       self->server_id, 2 * HOMA_BPAGE_SIZE, 1000);
+	ASSERT_NE(NULL, dead);
+	EXPECT_EQ(2, dead->msgin.num_bpages);
+	homa_rpc_end(dead);
+	EXPECT_EQ(1, self->hsk.dead_frags);
+
+	/* Nothing waits. */
+	homa_timer(&self->homa);
+	EXPECT_EQ(1, self->hsk.dead_frags);
+
+	/* An RPC waits, but the dead one can't be reaped now. */
+	mock_check_bpool_leaks = false;
+	pool->free_bpages = 0;
+	waiting = unit_server_rpc(&self->hsk, UNIT_RCVD_ONE_PKT,
+				  self->client_ip, self->server_ip,
+				  self->client_port, self->server_id + 2,
+				  2 * HOMA_BPAGE_SIZE, 1000);
+	ASSERT_NE(NULL, waiting);
+	EXPECT_EQ(0, waiting->msgin.num_bpages);
+	atomic_inc(&self->hsk.protect_count);
+	homa_timer(&self->homa);
+	EXPECT_EQ(1, self->hsk.dead_frags);
+	atomic_dec(&self->hsk.protect_count);
+
+	homa_timer(&self->homa);
+	EXPECT_EQ(0, self->hsk.dead_frags);
+	EXPECT_EQ(2, pool->free_bpages);
+	homa_pool_wakeup_worker(&pool->wakeup_work);
+	EXPECT_EQ(2, waiting->msgin.num_bpages);
+}
+TEST_F(homa_timer, homa_timer__reap_for_thread_waiting_for_tx_memory)
+{
+	struct homa_rpc *dead;
+
+	dead = unit_client_rpc(&self->hsk, UNIT_RCVD_MSG, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 1000, 1000);
+	ASSERT_NE(NULL, dead);
+	homa_rpc_end(dead);
+	EXPECT_EQ(2, self->hsk.dead_frags);
+	homa_timer(&self->homa);
+	EXPECT_EQ(2, self->hsk.dead_frags);
+
+	set_bit(HOMA_SOCK_NOSPACE, &self->hsk.flags);
+	homa_timer(&self->homa);
+	EXPECT_EQ(0, self->hsk.dead_frags);
+}
 TEST_F(homa_timer, homa_timer__rpc_in_service)
 {
 	struct homa_rpc *srpc = unit_server_rpc(&self->hsk, UNIT_IN_SERVICE,
