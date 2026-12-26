@@ -448,6 +448,13 @@ find_frag:
 	}
 
 	/* Fill in fields in shinfo. */
+#ifdef CONFIG_SMT
+	/* The frags keep the ciphertext for retransmission: a receiver on
+	 * this host must not decrypt them in place (see smt_sw_decrypt).
+	 */
+	if (is_smt_rpc(rpc))
+		shinfo->flags |= SKBFL_SHARED_FRAG;
+#endif
 	if (num_segs > 1) {
 		shinfo->gso_segs = num_segs;
 		shinfo->gso_size = rpc->msgout.max_seg_data +
