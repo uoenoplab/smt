@@ -26,6 +26,7 @@ SMT_OBJS := smt_plumbing.o \
 # SMT_FEATURES, add others with SMT_CFLAGS. NO_CONFIG_SMT=1 builds plain Homa.
 SMT_FEATURES ?= -DCONFIG_SMT_TX_PIPELINE \
 	-DCONFIG_SMT_RX_ALIGN \
+	-DCONFIG_SMT_RX_ZC \
 	-DENABLE_TIME_TRACE=0
 
 ifneq ($(__STRIP__),)
