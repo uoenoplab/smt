@@ -137,7 +137,7 @@ from the directory that they run in.
 
 ## Build switches
 
-| switch | default | what it does | measured effect (duck, 100 Gb/s) |
+| switch | default | what it does | measured effect (two hosts, 100 Gb/s) |
 |---|---|---|---|
 | `CONFIG_SMT_TX_PIPELINE` | on | sends each record when it is sealed, not after the copy of the whole message | 64 KB, one RPC: RTT −21 % |
 | `CONFIG_SMT_RX_ALIGN` | on | lays out received ciphertext so that AES-GCM steps from packet to packet on 16-byte boundaries | RX AES-GCM cycles −20–25 %. Throughput +0–3 % |
@@ -183,7 +183,7 @@ and a 100 Gb/s BlueField-3 NIC. Each echo below checks every byte.
 | `rmmod` after the tests | all | no SMT objects left |
 | unit tests (`test/smt`): the setsockopt checks, replacing, deleting and reclaiming keys, the built-in key, record framing and layout, several records in one packet, nonces, the replay window | build host | 31 / 31, no leaks |
 | keys: replace both or one, delete, reclaim after `smt_key_idle_secs`, refuse a peer without keys. 2000 peers on one socket, deleted or reclaimed. `handshake-c` with its bye | two guests | 0 failures, no kernel warnings |
-| keys from a handshake or the built-in key only. `unloaded` in C, Go and Rust, every pair. Protocols: Homa with the built-in key allowed, SMT with the built-in key (TLS 1.2 / AES-GCM-128, TLS 1.3 / AES-GCM-256), TCP, kTLS. Every handshake pair. The setsockopt rules (`keyrules.py` in SMT-NG_benchs). Idle reclaim with the built-in key | two hosts | 180 / 180 echoes, 17 / 17 handshake pairs, 20 / 20 rules. Without `debug_only_smt_fixed_key=1` the programs stop with EPERM. No kernel warnings |
+| keys from a handshake or the built-in key only. `unloaded` in C, Go and Rust, every pair. Protocols: Homa with the built-in key allowed, SMT with the built-in key (TLS 1.2 / AES-GCM-128, TLS 1.3 / AES-GCM-256), TCP, kTLS. Every handshake pair. The setsockopt rules. Idle reclaim with the built-in key | two hosts | 180 / 180 echoes, 17 / 17 handshake pairs, 20 / 20 rules. Without `debug_only_smt_fixed_key=1` the programs stop with EPERM. No kernel warnings |
 | builds: default, `SMT_FEATURES=`, `CONFIG_SMT_NOCRYPTO`, `CONFIG_SMT_RX_ZC` with `CONFIG_SMT_NO_SEG_HDR` and `CONFIG_SMT_NO_REPLAY_GUARD`, `NO_CONFIG_SMT=1` | guest | no compiler warnings. The echo tests pass |
 
 The plots below come from two hosts at 100 Gb/s. kTLS and SMT both use
@@ -211,8 +211,8 @@ of Homa with SMT. It adds 4.02 µs and 5.20 µs to the RTT of TCP with kTLS.
 A record fills whole segments, with at most 16 KB of data (11 segments at
 MTU 1500). A GSO packet carries as many whole records as fit. The table
 gives the throughput at `max_gso_size` 65000, relative to one record in
-each GSO packet (smt-ng-split 92c3f11d). 12 threads, 10 s cells, means of
-3 rounds (round-to-round spread at most 5.0 %).
+each GSO packet, in an earlier version of this branch. 12 threads, 10 s
+cells, means of 3 rounds (round-to-round spread at most 5.0 %).
 
 | layout | 8 KB × 1 / 50 / 150 RPCs | 64 KB × 1 / 50 / 150 | 256 KB × 1 / 50 / 150 |
 |---|---|---|---|
